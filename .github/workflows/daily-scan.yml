@@ -1,6 +1,9 @@
 name: Delta scanner
 
 on:
+  push:
+    branches:
+      - main
   schedule:
     - cron: "0,15,30,45 * * * *"
     - cron: "0 * * * *"
@@ -39,7 +42,7 @@ jobs:
             delta-state-
 
       - name: Run 15-minute scan
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0,15,30,45 * * * *'
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || github.event.schedule == '0,15,30,45 * * * *'
         run: python main.py --once --timeframe 15m
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
