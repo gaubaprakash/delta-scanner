@@ -4,11 +4,12 @@ import csv
 import io
 import json
 import logging
+import math
 import os
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from indicators import Indicators, calculate_indicators, matching_setups
+from strategy import MarketCandle, TradePlan, evaluate_strategy
 
 
 LOGGER = logging.getLogger("bingx_scanner")
@@ -139,9 +141,19 @@ def _google_sheet_symbol_config() -> dict[str, set[str]]:
     return config
 
 
+STRATEGY_SETUPS = (
+    "ma_st_vwap_pullback_long",
+    "ma_st_vwap_pullback_short",
+    "ma_st_vwap_breakout_long",
+    "ma_st_vwap_breakout_short",
+)
 SETUP_LABELS = {
     "overbought_bullish": "RSI > 70 and bullish MACD",
     "oversold_bearish": "RSI < 30 and bearish MACD",
+    "ma_st_vwap_pullback_long": "MA/ST/VWAP pullback LONG",
+    "ma_st_vwap_pullback_short": "MA/ST/VWAP pullback SHORT",
+    "ma_st_vwap_breakout_long": "MA/ST/VWAP breakout LONG",
+    "ma_st_vwap_breakout_short": "MA/ST/VWAP breakout SHORT",
 }
 
 
@@ -218,6 +230,7 @@ class ProductScan:
     candle_time: int
     indicators: Indicators
     matches: dict[str, bool]
+    plans: dict[str, TradePlan] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -228,6 +241,35 @@ class Signal:
     indicators: Indicators
     exchange: str = "Delta Exchange"
     timeframe: str = "15m"
+    plan: TradePlan | None = None
+
+
+def _market_candle(
+    exchange: str,
+    symbol: str,
+    timestamp: int,
+    values: tuple[Any, Any, Any, Any, Any],
+) -> MarketCandle:
+    try:
+        open_price, high, low, close, volume = (
+            float(value) for value in values
+        )
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise MarketDataApiError(
+            f"{exchange} returned a malformed candle for {symbol}"
+        ) from exc
+    prices = (open_price, high, low, close)
+    if (
+        not all(math.isfinite(value) for value in (*prices, volume))
+        or min(prices) <= 0
+        or high < max(open_price, close, low)
+        or low > min(open_price, close, high)
+        or volume < 0
+    ):
+        raise MarketDataApiError(
+            f"{exchange} returned an invalid OHLCV candle for {symbol}"
+        )
+    return MarketCandle(timestamp, open_price, high, low, close, volume)
 
 
 class BingXClient:
@@ -306,6 +348,12 @@ class BingXClient:
         return products
 
     def candles(self, symbol: str, now: int) -> list[tuple[int, float]]:
+        return [
+            (candle.timestamp, candle.close)
+            for candle in self.ohlcv_candles(symbol, now)
+        ]
+
+    def ohlcv_candles(self, symbol: str, now: int) -> list[MarketCandle]:
         payload = self._get_json(
             "/openApi/swap/v2/quote/klines",
             {
@@ -320,24 +368,36 @@ class BingXClient:
                 f"BingX candle response for {symbol} did not contain a data list"
             )
 
-        candles: dict[int, float] = {}
+        candles: dict[int, MarketCandle] = {}
         for row in rows:
             if not isinstance(row, dict):
                 continue
             try:
                 candle_time_ms = int(row["time"])
-                close = float(row["close"])
-            except (KeyError, TypeError, ValueError) as exc:
+                candle = _market_candle(
+                    "BingX",
+                    symbol,
+                    candle_time_ms // 1000,
+                    (
+                        row["open"],
+                        row["high"],
+                        row["low"],
+                        row["close"],
+                        row["volume"],
+                    ),
+                )
+            except (KeyError, OverflowError, TypeError, ValueError) as exc:
                 raise MarketDataApiError(
                     f"BingX returned a malformed candle for {symbol}"
                 ) from exc
             if (
                 candle_time_ms + self.interval_seconds * 1000 <= now * 1000
-                and close > 0
             ):
-                candles[candle_time_ms // 1000] = close
+                candles[candle.timestamp] = candle
 
-        return sorted(candles.items())[-CANDLE_COUNT:]
+        return sorted(candles.values(), key=lambda candle: candle.timestamp)[
+            -CANDLE_COUNT:
+        ]
 
 
 class DeltaExchangeClient:
@@ -412,6 +472,12 @@ class DeltaExchangeClient:
         return products
 
     def candles(self, symbol: str, now: int) -> list[tuple[int, float]]:
+        return [
+            (candle.timestamp, candle.close)
+            for candle in self.ohlcv_candles(symbol, now)
+        ]
+
+    def ohlcv_candles(self, symbol: str, now: int) -> list[MarketCandle]:
         start = now - (CANDLE_REQUEST_COUNT * self.interval_seconds)
         payload = self._get_json(
             "/v2/history/candles",
@@ -428,21 +494,34 @@ class DeltaExchangeClient:
                 f"Delta Exchange candle response for {symbol} did not contain a result list"
             )
 
-        candles: dict[int, float] = {}
+        candles: dict[int, MarketCandle] = {}
         for row in rows:
             if not isinstance(row, dict):
                 continue
             try:
                 candle_time = int(row["time"])
-                close = float(row["close"])
-            except (KeyError, TypeError, ValueError) as exc:
+                candle = _market_candle(
+                    "Delta Exchange",
+                    symbol,
+                    candle_time,
+                    (
+                        row["open"],
+                        row["high"],
+                        row["low"],
+                        row["close"],
+                        row["volume"],
+                    ),
+                )
+            except (KeyError, OverflowError, TypeError, ValueError) as exc:
                 raise MarketDataApiError(
                     f"Delta Exchange returned a malformed candle for {symbol}"
                 ) from exc
-            if candle_time + self.interval_seconds <= now and close > 0:
-                candles[candle_time] = close
+            if candle_time + self.interval_seconds <= now:
+                candles[candle_time] = candle
 
-        return sorted(candles.items())[-CANDLE_COUNT:]
+        return sorted(candles.values(), key=lambda candle: candle.timestamp)[
+            -CANDLE_COUNT:
+        ]
 
 
 class BinanceUsdMFuturesClient:
@@ -529,6 +608,12 @@ class BinanceUsdMFuturesClient:
         return products
 
     def candles(self, symbol: str, now: int) -> list[tuple[int, float]]:
+        return [
+            (candle.timestamp, candle.close)
+            for candle in self.ohlcv_candles(symbol, now)
+        ]
+
+    def ohlcv_candles(self, symbol: str, now: int) -> list[MarketCandle]:
         rows = self._get_json(
             "/fapi/v1/klines",
             {
@@ -542,7 +627,7 @@ class BinanceUsdMFuturesClient:
                 f"Binance USD-M candle response for {symbol} was not a list"
             )
 
-        candles: dict[int, float] = {}
+        candles: dict[int, MarketCandle] = {}
         for row in rows:
             if not isinstance(row, list) or len(row) < 7:
                 raise MarketDataApiError(
@@ -550,16 +635,23 @@ class BinanceUsdMFuturesClient:
                 )
             try:
                 open_time_ms = int(row[0])
-                close = float(row[4])
                 close_time_ms = int(row[6])
-            except (TypeError, ValueError) as exc:
+                candle = _market_candle(
+                    "Binance USD-M Futures",
+                    symbol,
+                    open_time_ms // 1000,
+                    (row[1], row[2], row[3], row[4], row[5]),
+                )
+            except (OverflowError, TypeError, ValueError) as exc:
                 raise MarketDataApiError(
                     f"Binance USD-M returned a malformed candle for {symbol}"
                 ) from exc
-            if close_time_ms < now * 1000 and close > 0:
-                candles[open_time_ms // 1000] = close
+            if close_time_ms < now * 1000:
+                candles[candle.timestamp] = candle
 
-        return sorted(candles.items())[-CANDLE_COUNT:]
+        return sorted(candles.values(), key=lambda candle: candle.timestamp)[
+            -CANDLE_COUNT:
+        ]
 
 
 class TelegramClient:
@@ -729,15 +821,42 @@ def _format_messages(
                     signal.candle_time,
                     IST_TIMEZONE,
                 ).strftime("%Y-%m-%d %H:%M IST")
+                rsi = signal.plan.rsi if signal.plan else signal.indicators.rsi
+                macd = signal.plan.macd if signal.plan else signal.indicators.macd
+                macd_signal = (
+                    signal.plan.macd_signal
+                    if signal.plan
+                    else signal.indicators.macd_signal
+                )
+                ema50 = signal.plan.ema50 if signal.plan else signal.indicators.ema50
                 entry = (
                     f"{signal.product.symbol}: {SETUP_LABELS[signal.setup]}\n"
-                    f"RSI {signal.indicators.rsi:.2f} | "
-                    f"MACD {signal.indicators.macd:.6g} | "
-                    f"signal {signal.indicators.macd_signal:.6g}\n"
+                    f"RSI {rsi:.2f} | MACD {macd:.6g} | "
+                    f"signal {macd_signal:.6g}\n"
                     f"Close {signal.indicators.close:.6g} | "
-                    f"EMA50 {signal.indicators.ema50:.6g}\n"
+                    f"EMA50 {ema50:.6g}\n"
                     f"Candle: {candle_at}"
                 )
+                if signal.plan is not None:
+                    plan = signal.plan
+                    exit_condition = (
+                        "RSI > 75 and EMA9 crosses below EMA26"
+                        if plan.side == "LONG"
+                        else "RSI < 25 and EMA9 crosses above EMA26"
+                    )
+                    entry += (
+                        f"\nEMA9 {plan.ema9:.6g} | EMA26 {plan.ema26:.6g} | "
+                        f"ST10 {plan.supertrend10:.6g} | "
+                        f"ST20 {plan.supertrend20:.6g}\n"
+                        f"UTC Session VWAP {plan.session_vwap:.6g} | "
+                        f"PVT {plan.pvt:.6g} vs EMA10 {plan.pvt_ema10:.6g}\n"
+                        f"Entry {plan.entry:.6g} | SL {plan.stop_loss:.6g} "
+                        f"({plan.risk_per_unit:.6g} risk/unit) | "
+                        f"TP1 {plan.take_profit_1:.6g}\n"
+                        f"Plan: TP1 is 50%; then move SL to breakeven plus fees "
+                        f"and trail the rest on ST10 candle closes. Exit early if "
+                        f"{exit_condition}."
+                    )
                 if len(current) + 2 + len(entry) > 3500 and current != header:
                     messages.append((current, current_batch))
                     current_batch = []
@@ -790,8 +909,8 @@ def _no_match_reason(scans: list[ProductScan]) -> str:
     count = len(scans)
     noun = "symbol" if count == 1 else "symbols"
     return (
-        f"Checked {count} completed {noun}; none met all conditions for either "
-        "setup. " + " | ".join(symbol_reasons)
+        f"Checked {count} completed {noun}; none met the existing RSI/MACD setup "
+        "or any MA/ST/VWAP setup. " + " | ".join(symbol_reasons)
     )
 
 
@@ -818,7 +937,7 @@ class Scanner:
         self.last_no_match_reason = ""
 
     def _scan_product(self, product: Product, now: int) -> ProductScan | None:
-        candles = self.market_data.candles(product.symbol, now)
+        candles = self.market_data.ohlcv_candles(product.symbol, now)
         if len(candles) < MIN_CANDLES:
             LOGGER.warning(
                 "%s %s %s skipped: received %d completed candles; need at least %d",
@@ -830,12 +949,23 @@ class Scanner:
             )
             return None
 
-        indicators = calculate_indicators([close for _, close in candles])
+        closes = [candle.close for candle in candles]
+        indicators = calculate_indicators(closes)
+        try:
+            strategy = evaluate_strategy(candles)
+        except ValueError as exc:
+            raise MarketDataApiError(
+                f"{self.exchange} {self.timeframe} strategy calculation failed "
+                f"for {product.symbol}: {exc}"
+            ) from exc
+        matches = matching_setups(indicators)
+        matches.update({setup: setup in strategy.matches for setup in STRATEGY_SETUPS})
         return ProductScan(
             product=product,
-            candle_time=candles[-1][0],
+            candle_time=candles[-1].timestamp,
             indicators=indicators,
-            matches=matching_setups(indicators),
+            matches=matches,
+            plans=strategy.matches,
         )
 
     def scan(self, defer_notifications: bool = False) -> list[Signal]:
@@ -919,6 +1049,7 @@ class Scanner:
                             indicators=result.indicators,
                             exchange=self.exchange,
                             timeframe=self.timeframe,
+                            plan=result.plans.get(setup),
                         )
                     )
 

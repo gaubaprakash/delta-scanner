@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from io import BytesIO
 import logging
+import math
+import random
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,6 +33,7 @@ from scanner import (
     _no_match_reason,
     load_environment_file,
 )
+from strategy import MarketCandle, TradePlan, _session_vwap, evaluate_strategy
 
 
 class IndicatorTests(unittest.TestCase):
@@ -86,10 +89,193 @@ class IndicatorTests(unittest.TestCase):
 
         self.assertEqual(
             _no_match_reason([scan]),
-            "Checked 1 completed symbol; none met all conditions for either setup. "
+            "Checked 1 completed symbol; none met the existing RSI/MACD setup or "
+            "any MA/ST/VWAP setup. "
             "TESTUSD: bullish blocked by RSI 50 is not > 70, MACD 1 is not > "
             "signal 2; bearish blocked by RSI 50 is not < 30, Close 100 is not "
             "< EMA50 99",
+        )
+
+
+class StrategyTests(unittest.TestCase):
+    def test_session_vwap_resets_at_utc_midnight(self) -> None:
+        candles = [
+            MarketCandle(86_300, 12, 12, 12, 12, 2),
+            MarketCandle(86_400, 18, 18, 18, 18, 1),
+            MarketCandle(90_000, 24, 24, 24, 24, 3),
+        ]
+
+        self.assertEqual(_session_vwap(candles), [12, 18, 22.5])
+
+    def test_flat_market_does_not_create_new_strategy_signals(self) -> None:
+        candles = [
+            MarketCandle(index * 86_400, 100, 100, 100, 100, 10)
+            for index in range(60)
+        ]
+
+        self.assertEqual(evaluate_strategy(candles).matches, {})
+
+    def test_confirmed_supertrend_breakout_creates_a_breakout_plan(self) -> None:
+        closes = [
+            500 * (1 - 0.0005 * index + 0.006 * math.sin(index * 0.65))
+            for index in range(119)
+        ]
+        closes.append(closes[-1] * 1.04)
+        candles = []
+        for index, close in enumerate(closes):
+            previous_close = closes[index - 1] if index else close
+            candles.append(
+                MarketCandle(
+                    1_764_000_000 + index * 900,
+                    previous_close,
+                    max(previous_close, close) * 1.003,
+                    min(previous_close, close) * 0.997,
+                    close,
+                    1000 if index == 119 else 200,
+                )
+            )
+
+        result = evaluate_strategy(candles)
+
+        plan = result.matches["ma_st_vwap_breakout_long"]
+        self.assertEqual(plan.mode, "breakout")
+        self.assertEqual(plan.side, "LONG")
+        self.assertAlmostEqual(
+            plan.take_profit_1,
+            plan.entry + 1.5 * plan.risk_per_unit,
+        )
+
+    def test_pullback_signal_has_a_valid_stop_and_one_and_a_half_r_target(self) -> None:
+        rng = random.Random(12)
+        level = rng.uniform(50, 1000)
+        drift = rng.uniform(0.0004, 0.003)
+        amplitude = rng.uniform(0.001, 0.02)
+        phase = rng.random() * 6.28
+        closes = [
+            level
+            * (
+                1
+                + drift * index
+                + amplitude
+                * math.sin(index * rng.uniform(0.25, 1.0) + phase)
+            )
+            for index in range(120)
+        ]
+        candles = []
+        for index, close in enumerate(closes):
+            previous_close = closes[index - 1] if index else close
+            candles.append(
+                MarketCandle(
+                    1_764_000_000 + index * 900,
+                    previous_close,
+                    max(previous_close, close) * 1.002,
+                    min(previous_close, close) * 0.998,
+                    close,
+                    rng.uniform(100, 1000),
+                )
+            )
+        last = candles[-1]
+        candles[-1] = MarketCandle(
+            last.timestamp,
+            last.open,
+            max(last.high, last.close * 1.001),
+            min(last.low, last.close * 0.99),
+            last.close,
+            last.volume,
+        )
+
+        result = evaluate_strategy(candles)
+
+        plan = result.matches["ma_st_vwap_pullback_long"]
+        self.assertEqual(plan.side, "LONG")
+        self.assertGreater(plan.entry, plan.stop_loss)
+        self.assertAlmostEqual(
+            plan.take_profit_1,
+            plan.entry + 1.5 * plan.risk_per_unit,
+        )
+
+        class FakeMarketData:
+            def live_products(self) -> list[Product]:
+                return [Product("BTCUSD", "perpetual")]
+
+            def ohlcv_candles(self, symbol: str, now: int) -> list[MarketCandle]:
+                self.assert_request(symbol, now)
+                return candles
+
+            @staticmethod
+            def assert_request(symbol: str, now: int) -> None:
+                if symbol != "BTCUSD" or now <= 0:
+                    raise AssertionError("Unexpected product or candle request time")
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = AlertStore(Path(directory) / "state.sqlite3")
+            scanner = Scanner(
+                FakeMarketData(),
+                store,
+                None,
+                dry_run=True,
+                exchange="Delta Exchange",
+                timeframe="15m",
+            )
+            try:
+                signals = scanner.scan(defer_notifications=True)
+                pullback = [
+                    signal
+                    for signal in signals
+                    if signal.setup == "ma_st_vwap_pullback_long"
+                ]
+                self.assertEqual(len(pullback), 1)
+                self.assertIsNotNone(pullback[0].plan)
+            finally:
+                store.close()
+
+    def test_bearish_pullback_produces_a_mirrored_short_trade_plan(self) -> None:
+        rng = random.Random(4)
+        level = rng.uniform(100, 1000)
+        drift = rng.uniform(0.0004, 0.003)
+        amplitude = rng.uniform(0.001, 0.02)
+        phase = rng.random() * 6.28
+        closes = [
+            level
+            * (
+                1
+                - drift * index
+                + amplitude
+                * math.sin(index * rng.uniform(0.25, 1.0) + phase)
+            )
+            for index in range(120)
+        ]
+        candles = []
+        for index, close in enumerate(closes):
+            previous_close = closes[index - 1] if index else close
+            candles.append(
+                MarketCandle(
+                    1_764_000_000 + index * 900,
+                    previous_close,
+                    max(previous_close, close) * 1.002,
+                    min(previous_close, close) * 0.998,
+                    close,
+                    rng.uniform(100, 1000),
+                )
+            )
+        last = candles[-1]
+        candles[-1] = MarketCandle(
+            last.timestamp,
+            last.open,
+            max(last.high, last.close * 1.01),
+            min(last.low, last.close * 0.999),
+            last.close,
+            last.volume,
+        )
+
+        result = evaluate_strategy(candles)
+
+        plan = result.matches["ma_st_vwap_pullback_short"]
+        self.assertEqual(plan.side, "SHORT")
+        self.assertGreater(plan.stop_loss, plan.entry)
+        self.assertAlmostEqual(
+            plan.take_profit_1,
+            plan.entry - 1.5 * plan.risk_per_unit,
         )
 
 
@@ -109,9 +295,30 @@ class BingXClientTests(unittest.TestCase):
             return_value={
                 "code": 0,
                 "data": [
-                    {"time": 900_000, "close": "10"},
-                    {"time": 1_800_000, "close": "11"},
-                    {"time": 2_700_000, "close": "12"},
+                    {
+                        "time": 900_000,
+                        "open": "10",
+                        "high": "10",
+                        "low": "10",
+                        "close": "10",
+                        "volume": "100",
+                    },
+                    {
+                        "time": 1_800_000,
+                        "open": "11",
+                        "high": "11",
+                        "low": "11",
+                        "close": "11",
+                        "volume": "100",
+                    },
+                    {
+                        "time": 2_700_000,
+                        "open": "12",
+                        "high": "12",
+                        "low": "12",
+                        "close": "12",
+                        "volume": "100",
+                    },
                 ],
             }
         )
@@ -131,7 +338,14 @@ class BingXClientTests(unittest.TestCase):
             return {
                 "code": 0,
                 "data": [
-                    {"time": index * 900_000, "close": "10"}
+                    {
+                        "time": index * 900_000,
+                        "open": "10",
+                        "high": "10",
+                        "low": "10",
+                        "close": "10",
+                        "volume": "100",
+                    }
                     for index in range(121)
                 ],
             }
@@ -159,9 +373,30 @@ class BingXClientTests(unittest.TestCase):
             return {
                 "code": 0,
                 "data": [
-                    {"time": 0, "close": "10"},
-                    {"time": 3_600_000, "close": "11"},
-                    {"time": 7_200_000, "close": "12"},
+                    {
+                        "time": 0,
+                        "open": "10",
+                        "high": "10",
+                        "low": "10",
+                        "close": "10",
+                        "volume": "100",
+                    },
+                    {
+                        "time": 3_600_000,
+                        "open": "11",
+                        "high": "11",
+                        "low": "11",
+                        "close": "11",
+                        "volume": "100",
+                    },
+                    {
+                        "time": 7_200_000,
+                        "open": "12",
+                        "high": "12",
+                        "low": "12",
+                        "close": "12",
+                        "volume": "100",
+                    },
                 ],
             }
 
@@ -179,8 +414,22 @@ class BingXClientTests(unittest.TestCase):
             return_value={
                 "code": 0,
                 "data": [
-                    {"time": 0, "close": "10"},
-                    {"time": 86_400_000, "close": "11"},
+                    {
+                        "time": 0,
+                        "open": "10",
+                        "high": "10",
+                        "low": "10",
+                        "close": "10",
+                        "volume": "100",
+                    },
+                    {
+                        "time": 86_400_000,
+                        "open": "11",
+                        "high": "11",
+                        "low": "11",
+                        "close": "11",
+                        "volume": "100",
+                    },
                 ],
             }
         )
@@ -265,7 +514,14 @@ class DeltaExchangeClientTests(unittest.TestCase):
             return {
                 "success": True,
                 "result": [
-                    {"time": current_candle_start - index * 3600, "close": "10"}
+                    {
+                        "time": current_candle_start - index * 3600,
+                        "open": "10",
+                        "high": "10",
+                        "low": "10",
+                        "close": "10",
+                        "volume": "100",
+                    }
                     for index in range(121)
                 ],
             }
@@ -422,11 +678,11 @@ class BinanceUsdMFuturesClientTests(unittest.TestCase):
             return_value=[
                 [
                     index * 900_000,
-                    "1",
-                    "1",
-                    "1",
                     "10",
-                    "0",
+                    "11",
+                    "9",
+                    "10",
+                    "100",
                     (index + 1) * 900_000 - 1,
                 ]
                 for index in range(121)
@@ -641,15 +897,65 @@ class AlertStoreTests(unittest.TestCase):
                 candle_time=900,
                 indicators=Indicators(75, 2, 1, 101, 100),
             )
-            store.set_active([signal])
+            strategy_signal = Signal(
+                product=signal.product,
+                setup="ma_st_vwap_pullback_long",
+                candle_time=900,
+                indicators=signal.indicators,
+            )
+            store.set_active([signal, strategy_signal])
             self.assertTrue(store.is_active("BTC-USDT", "overbought_bullish"))
+            self.assertTrue(
+                store.is_active("BTC-USDT", "ma_st_vwap_pullback_long")
+            )
             store.close()
 
             reopened = AlertStore(path)
             self.assertTrue(reopened.is_active("BTC-USDT", "overbought_bullish"))
+            self.assertTrue(
+                reopened.is_active("BTC-USDT", "ma_st_vwap_pullback_long")
+            )
             reopened.set_inactive("BTC-USDT", "overbought_bullish")
             self.assertFalse(reopened.is_active("BTC-USDT", "overbought_bullish"))
+            self.assertTrue(
+                reopened.is_active("BTC-USDT", "ma_st_vwap_pullback_long")
+            )
             reopened.close()
+
+    def test_strategy_alert_includes_trade_plan_and_exit_guidance(self) -> None:
+        signal = Signal(
+            product=Product("BTC-USDT", "perpetual"),
+            setup="ma_st_vwap_pullback_long",
+            candle_time=900,
+            indicators=Indicators(60, 2, 1, 101, 100),
+            plan=TradePlan(
+                side="LONG",
+                mode="pullback",
+                entry=101,
+                stop_loss=99,
+                risk_per_unit=2,
+                take_profit_1=104,
+                ema9=100,
+                ema26=98,
+                ema50=95,
+                supertrend10=95,
+                supertrend20=92,
+                session_vwap=99,
+                atr14=4,
+                rsi=60,
+                macd=2,
+                macd_signal=1,
+                pvt=10,
+                pvt_ema10=9,
+            ),
+        )
+
+        message = _format_messages([signal])[0][0]
+
+        self.assertIn("MA/ST/VWAP pullback LONG", message)
+        self.assertIn("Entry 101 | SL 99 (2 risk/unit) | TP1 104", message)
+        self.assertIn("breakeven plus fees", message)
+        self.assertIn("RSI > 75 and EMA9 crosses below EMA26", message)
 
     def test_telegram_messages_stay_below_limit_and_keep_signal_batches(self) -> None:
         signals = [
@@ -974,10 +1280,13 @@ class ScannerTests(unittest.TestCase):
             def live_products(self) -> list[Product]:
                 return [Product("FLATUSD", "perpetual")]
 
-            def candles(self, symbol: str, now: int) -> list[tuple[int, float]]:
+            def ohlcv_candles(self, symbol: str, now: int) -> list[MarketCandle]:
                 if symbol != "FLATUSD" or now <= 0:
                     raise AssertionError("Unexpected product or candle request time")
-                return [(index * 900, 100.0) for index in range(MIN_CANDLES)]
+                return [
+                    MarketCandle(index * 900, 100, 100, 100, 100, 100)
+                    for index in range(MIN_CANDLES)
+                ]
 
         with tempfile.TemporaryDirectory() as directory:
             store = AlertStore(Path(directory) / "state.sqlite3")
@@ -996,8 +1305,9 @@ class ScannerTests(unittest.TestCase):
                 self.assertFalse(scanner.last_scan_matched)
                 self.assertEqual(
                     scanner.last_no_match_reason,
-                    "Checked 1 completed symbol; none met all conditions for either "
-                    "setup. FLATUSD: bullish blocked by RSI 50 is not > 70, MACD 0 "
+                    "Checked 1 completed symbol; none met the existing RSI/MACD "
+                    "setup or any MA/ST/VWAP setup. FLATUSD: bullish blocked by RSI "
+                    "50 is not > 70, MACD 0 "
                     "is not > signal 0, Close 100 is not > EMA50 100; bearish "
                     "blocked by RSI 50 is not < 30, MACD 0 is not < signal 0, "
                     "Close 100 is not < EMA50 100",
@@ -1010,10 +1320,13 @@ class ScannerTests(unittest.TestCase):
             def live_products(self) -> list[Product]:
                 return [Product("THINUSD", "perpetual")]
 
-            def candles(self, symbol: str, now: int) -> list[tuple[int, float]]:
+            def ohlcv_candles(self, symbol: str, now: int) -> list[MarketCandle]:
                 if symbol != "THINUSD" or now <= 0:
                     raise AssertionError("Unexpected product or candle request time")
-                return [(index * 900, 100.0) for index in range(MIN_CANDLES - 1)]
+                return [
+                    MarketCandle(index * 900, 100, 100, 100, 100, 100)
+                    for index in range(MIN_CANDLES - 1)
+                ]
 
         with tempfile.TemporaryDirectory() as directory:
             store = AlertStore(Path(directory) / "state.sqlite3")
