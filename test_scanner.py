@@ -1256,7 +1256,7 @@ class MultiExchangeScannerTests(unittest.TestCase):
         self.assertEqual(scanners[0].store.active, [delta_signal])
         self.assertEqual(scanners[1].store.active, [bingx_signal])
 
-    def test_sends_no_match_notices_per_exchange_and_timeframe(self) -> None:
+    def test_no_match_diagnostics_are_not_sent(self) -> None:
         class FakeTelegram:
             def __init__(self) -> None:
                 self.messages: list[str] = []
@@ -1291,23 +1291,7 @@ class MultiExchangeScannerTests(unittest.TestCase):
 
         MultiExchangeScanner(scanners).scan()
 
-        self.assertEqual(
-            telegram.messages,
-            [
-                "Delta Exchange | 15-minute: No matching signals. Checked 1 completed "
-                "symbol; RSI was not extreme.",
-                "BingX | 15-minute: No matching signals. Checked 1 completed symbol; "
-                "RSI was not extreme.",
-                "Delta Exchange | 1-hour: No matching signals. Checked 1 completed "
-                "symbol; RSI was not extreme.",
-                "BingX | 1-hour: No matching signals. Checked 1 completed symbol; "
-                "RSI was not extreme.",
-                "Delta Exchange | daily: No matching signals. Checked 1 completed "
-                "symbol; RSI was not extreme.",
-                "BingX | daily: No matching signals. Checked 1 completed symbol; "
-                "RSI was not extreme.",
-            ],
-        )
+        self.assertEqual(telegram.messages, [])
 
 
 class ScannerTests(unittest.TestCase):

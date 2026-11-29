@@ -851,10 +851,8 @@ class AlertStore:
 
 def _format_messages(
     signals: list[Signal],
-    no_match_reasons: dict[tuple[str, str], str] | None = None,
 ) -> list[tuple[str, list[Signal]]]:
     messages: list[tuple[str, list[Signal]]] = []
-    no_match_reasons = no_match_reasons or {}
     for timeframe in ("15m", "1h", "1d"):
         for exchange in ("Delta Exchange", "BingX", "Binance USD-M Futures"):
             matching_signals = sorted(
@@ -866,15 +864,6 @@ def _format_messages(
                 key=lambda signal: signal.product.symbol,
             )
             if not matching_signals:
-                reason = no_match_reasons.get((exchange, timeframe))
-                if reason:
-                    messages.append(
-                        (
-                            f"{exchange} | {TIMEFRAME_LABELS[timeframe]}: "
-                            f"No matching signals. {reason}",
-                            [],
-                        )
-                    )
                 continue
 
             header = (
@@ -1204,13 +1193,8 @@ class MultiExchangeScanner:
         )
         self.last_incomplete_pairs = set(self.pending_pairs)
 
-        no_match_reasons = {
-            (scanner.exchange, scanner.timeframe): scanner.last_no_match_reason
-            for scanner in selected_scanners
-            if scanner.last_scan_complete and not scanner.last_scan_matched
-        }
-        if new_signals or no_match_reasons:
-            self._send_signals(new_signals, selected_scanners, no_match_reasons)
+        if new_signals:
+            self._send_signals(new_signals, selected_scanners)
         if failures:
             raise ExchangeScanError(
                 "One or more exchange scans failed: " + "; ".join(failures)
@@ -1220,9 +1204,8 @@ class MultiExchangeScanner:
         self,
         signals: list[Signal],
         scanners: list[Scanner],
-        no_match_reasons: dict[tuple[str, str], str],
     ) -> None:
-        messages = _format_messages(signals, no_match_reasons)
+        messages = _format_messages(signals)
         dry_run = scanners[0].dry_run
         if dry_run:
             print("\n\n".join(message for message, _ in messages))
