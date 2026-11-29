@@ -124,20 +124,28 @@ class BingXClientTests(unittest.TestCase):
     def test_requests_bingx_15_minute_candles(self) -> None:
         client = BingXClient("https://example.invalid")
         calls: list[tuple[str, dict[str, object]]] = []
+        now = 120 * 900 + 60
 
         def fake_get_json(path: str, params: dict[str, object]) -> dict[str, object]:
             calls.append((path, params))
-            return {"code": 0, "data": []}
+            return {
+                "code": 0,
+                "data": [
+                    {"time": index * 900_000, "close": "10"}
+                    for index in range(121)
+                ],
+            }
 
         client._get_json = fake_get_json
-        client.candles("BTC-USDT", now=10_000)
+        candles = client.candles("BTC-USDT", now=now)
 
+        self.assertEqual(len(candles), 120)
         self.assertEqual(
             calls,
             [
                 (
                     "/openApi/swap/v2/quote/klines",
-                    {"symbol": "BTC-USDT", "interval": "15m", "limit": 120},
+                    {"symbol": "BTC-USDT", "interval": "15m", "limit": 121},
                 )
             ],
         )
@@ -162,7 +170,7 @@ class BingXClientTests(unittest.TestCase):
         self.assertEqual(client.candles("BTC-USDT", now=7199), [(0, 10.0)])
         self.assertEqual(
             calls[0][1],
-            {"symbol": "BTC-USDT", "interval": "1h", "limit": 120},
+            {"symbol": "BTC-USDT", "interval": "1h", "limit": 121},
         )
 
     def test_requests_completed_daily_candles(self) -> None:
@@ -249,14 +257,23 @@ class DeltaExchangeClientTests(unittest.TestCase):
     def test_requests_one_hour_candles_and_history(self) -> None:
         client = DeltaExchangeClient("https://example.invalid", timeframe="1h")
         calls: list[tuple[str, dict[str, object]]] = []
+        now = 200_000
+        current_candle_start = now // 3600 * 3600
 
         def fake_get_json(path: str, params: dict[str, object]) -> dict[str, object]:
             calls.append((path, params))
-            return {"success": True, "result": []}
+            return {
+                "success": True,
+                "result": [
+                    {"time": current_candle_start - index * 3600, "close": "10"}
+                    for index in range(121)
+                ],
+            }
 
         client._get_json = fake_get_json
-        client.candles("BTCUSD", now=200_000)
+        candles = client.candles("BTCUSD", now=now)
 
+        self.assertEqual(len(candles), 120)
         self.assertEqual(
             calls,
             [
@@ -265,8 +282,8 @@ class DeltaExchangeClientTests(unittest.TestCase):
                     {
                         "resolution": "1h",
                         "symbol": "BTCUSD",
-                        "start": 200_000 - (120 * 3600),
-                        "end": 200_000,
+                        "start": now - (121 * 3600),
+                        "end": now,
                     },
                 )
             ],
@@ -288,7 +305,7 @@ class DeltaExchangeClientTests(unittest.TestCase):
             {
                 "resolution": "1d",
                 "symbol": "BTCUSD",
-                "start": 2_000_000 - (120 * 86_400),
+                "start": 2_000_000 - (121 * 86_400),
                 "end": 2_000_000,
             },
         )
@@ -403,19 +420,26 @@ class BinanceUsdMFuturesClientTests(unittest.TestCase):
         client = BinanceUsdMFuturesClient("https://example.invalid")
         client._get_json = Mock(
             return_value=[
-                [0, "1", "1", "1", "10", "0", 899999],
-                [900000, "1", "1", "1", "11", "0", 1799999],
-                [1800000, "1", "1", "1", "12", "0", 2699999],
+                [
+                    index * 900_000,
+                    "1",
+                    "1",
+                    "1",
+                    "10",
+                    "0",
+                    (index + 1) * 900_000 - 1,
+                ]
+                for index in range(121)
             ]
         )
 
-        self.assertEqual(
-            client.candles("BTCUSDT", now=1800),
-            [(0, 10.0), (900, 11.0)],
-        )
+        candles = client.candles("BTCUSDT", now=120 * 900 + 60)
+        self.assertEqual(len(candles), 120)
+        self.assertEqual(candles[0], (0, 10.0))
+        self.assertEqual(candles[-1], (119 * 900, 10.0))
         client._get_json.assert_called_once_with(
             "/fapi/v1/klines",
-            {"symbol": "BTCUSDT", "interval": "15m", "limit": 120},
+            {"symbol": "BTCUSDT", "interval": "15m", "limit": 121},
         )
 
 

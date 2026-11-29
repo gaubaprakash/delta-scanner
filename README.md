@@ -108,6 +108,6 @@ python -m unittest -v
 
 - The scanner covers crypto perpetual futures, not NSE-listed stocks. Product availability comes from both exchanges' APIs.
 - It uses Wilder's 14-period RSI, standard 12/26/9 MACD, and 50-period EMA calculated from candle closes.
-- A 120-candle history is requested per product and timeframe. Products with fewer than 50 completed candles are skipped with a warning.
+- The scanner requests 121 candles to account for a potentially in-progress candle, then uses up to 120 completed candles per product and timeframe. Products with fewer than 50 completed candles are skipped with a warning.
 - Missing/failed candle requests are logged; alert state for those products is retained rather than reset.
 - This is a technical-indicator alert, not investment advice or an instruction to trade.

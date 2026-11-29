@@ -22,6 +22,7 @@ from indicators import Indicators, calculate_indicators, matching_setups
 LOGGER = logging.getLogger("bingx_scanner")
 INTERVAL_SECONDS = 15 * 60
 CANDLE_COUNT = 120
+CANDLE_REQUEST_COUNT = CANDLE_COUNT + 1
 MIN_CANDLES = 50
 IST_TIMEZONE = timezone(timedelta(hours=5, minutes=30), name="IST")
 TIMEFRAME_SECONDS = {
@@ -307,7 +308,11 @@ class BingXClient:
     def candles(self, symbol: str, now: int) -> list[tuple[int, float]]:
         payload = self._get_json(
             "/openApi/swap/v2/quote/klines",
-            {"symbol": symbol, "interval": self.timeframe, "limit": CANDLE_COUNT},
+            {
+                "symbol": symbol,
+                "interval": self.timeframe,
+                "limit": CANDLE_REQUEST_COUNT,
+            },
         )
         rows = payload.get("data")
         if not isinstance(rows, list):
@@ -407,7 +412,7 @@ class DeltaExchangeClient:
         return products
 
     def candles(self, symbol: str, now: int) -> list[tuple[int, float]]:
-        start = now - (CANDLE_COUNT * self.interval_seconds)
+        start = now - (CANDLE_REQUEST_COUNT * self.interval_seconds)
         payload = self._get_json(
             "/v2/history/candles",
             {
@@ -526,7 +531,11 @@ class BinanceUsdMFuturesClient:
     def candles(self, symbol: str, now: int) -> list[tuple[int, float]]:
         rows = self._get_json(
             "/fapi/v1/klines",
-            {"symbol": symbol, "interval": self.timeframe, "limit": CANDLE_COUNT},
+            {
+                "symbol": symbol,
+                "interval": self.timeframe,
+                "limit": CANDLE_REQUEST_COUNT,
+            },
         )
         if not isinstance(rows, list):
             raise MarketDataApiError(
