@@ -1290,6 +1290,10 @@ def create_scanner(
         "BINANCE_API_BASE_URL",
         "https://fapi.binance.com",
     ).strip()
+    binance_enabled_setting = os.environ.get("BINANCE_ENABLED", "true").strip().lower()
+    if binance_enabled_setting not in {"true", "false"}:
+        raise ValueError("BINANCE_ENABLED must be true or false")
+    binance_enabled = binance_enabled_setting == "true"
     if not delta_base_url.startswith("https://"):
         raise ValueError("DELTA_API_BASE_URL must use HTTPS")
     if not bingx_base_url.startswith("https://"):
@@ -1325,6 +1329,8 @@ def create_scanner(
             ("BingX", bingx_base_url, BingXClient),
             ("Binance USD-M Futures", binance_base_url, BinanceUsdMFuturesClient),
         ):
+            if exchange == "Binance USD-M Futures" and not binance_enabled:
+                continue
             store = AlertStore(directory / state_paths[timeframe][exchange])
             stores.append(store)
             market_data = (

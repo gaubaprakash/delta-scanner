@@ -16,6 +16,8 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
+    env:
+      BINANCE_ENABLED: "false"
     steps:
       - uses: actions/checkout@v4
 

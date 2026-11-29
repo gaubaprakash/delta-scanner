@@ -27,6 +27,11 @@ the rest of that client session. This relay receives only public market-data req
 set `BINGX_READER_PROXY_URL` to an empty value to disable it, or change it to a
 compatible Jina Reader URL when using a different BingX API base URL.
 
+`BINANCE_ENABLED` defaults to `true` for local scans. The GitHub Actions workflow sets
+it to `false` because GitHub-hosted runners receive HTTP 451 from Binance USD-M Futures;
+those runs scan Delta Exchange and BingX. Set it to `true` only where Binance's official
+endpoint is accessible.
+
 ## Requirements
 
 - Python 3.10 or newer.

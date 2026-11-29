@@ -31,6 +31,7 @@ from scanner import (
     _format_messages,
     _google_sheet_symbol_config,
     _no_match_reason,
+    create_scanner,
     load_environment_file,
 )
 from strategy import MarketCandle, TradePlan, _session_vwap, evaluate_strategy
@@ -870,6 +871,42 @@ class EnvironmentFileTests(unittest.TestCase):
             path.write_text("not-an-assignment\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_environment_file(path)
+
+
+class ScannerCreationTests(unittest.TestCase):
+    def test_binance_is_enabled_by_default_and_can_be_disabled(self) -> None:
+        for setting, expected_exchanges in (
+            (None, ["Delta Exchange", "BingX", "Binance USD-M Futures"]),
+            ("false", ["Delta Exchange", "BingX"]),
+        ):
+            with self.subTest(setting=setting):
+                environment = (
+                    {} if setting is None else {"BINANCE_ENABLED": setting}
+                )
+                with (
+                    patch("scanner.load_environment_file"),
+                    patch("scanner.AlertStore"),
+                    patch.dict("os.environ", environment, clear=True),
+                ):
+                    scanner, stores = create_scanner(
+                        dry_run=True,
+                        timeframes=("15m",),
+                    )
+                try:
+                    self.assertEqual(
+                        [item.exchange for item in scanner.scanners],
+                        expected_exchanges,
+                    )
+                finally:
+                    stores.close()
+
+    def test_rejects_invalid_binance_enabled_setting(self) -> None:
+        with (
+            patch("scanner.load_environment_file"),
+            patch.dict("os.environ", {"BINANCE_ENABLED": "sometimes"}, clear=True),
+        ):
+            with self.assertRaisesRegex(ValueError, "BINANCE_ENABLED must be true or false"):
+                create_scanner(dry_run=True, timeframes=("15m",))
 
 
 class AlertStoreTests(unittest.TestCase):
