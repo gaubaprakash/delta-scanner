@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from indicators import Indicators, calculate_indicators, matching_setups
 from main import ISTFormatter
@@ -288,6 +288,42 @@ class BingXClientTests(unittest.TestCase):
 
         request = urlopen_mock.call_args.args[0]
         self.assertEqual(request.get_header("User-agent"), "delta-scanner/1.0")
+
+    def test_network_failure_falls_back_to_reader_proxy_and_reuses_it(self) -> None:
+        reader_response = BytesIO(
+            b'Title: BingX API\nMarkdown Content: {"code":0,"data":[]}'
+        )
+        client = BingXClient(
+            "https://api.example.invalid",
+            reader_proxy_url="https://r.jina.ai/http://api.example.invalid",
+        )
+
+        with patch(
+            "scanner.urlopen",
+            side_effect=[
+                URLError("timed out"),
+                reader_response,
+                BytesIO(
+                    b'Title: BingX API\nMarkdown Content: {"code":0,"data":[]}'
+                ),
+            ],
+        ) as urlopen_mock:
+            self.assertEqual(client._get_json("/contracts", {}), {"code": 0, "data": []})
+            self.assertEqual(
+                client._get_json("/klines", {"symbol": "BTC-USDT"}),
+                {"code": 0, "data": []},
+            )
+
+        requests = [call.args[0] for call in urlopen_mock.call_args_list]
+        self.assertEqual(
+            [request.full_url for request in requests],
+            [
+                "https://api.example.invalid/contracts",
+                "https://r.jina.ai/http://api.example.invalid/contracts",
+                "https://r.jina.ai/http://api.example.invalid/klines?symbol=BTC-USDT",
+            ],
+        )
+        self.assertEqual(requests[1].get_header("Accept"), "text/plain")
 
     def test_only_completed_candles_are_used(self) -> None:
         client = BingXClient("https://example.invalid")

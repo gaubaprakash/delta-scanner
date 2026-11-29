@@ -21,6 +21,12 @@ The scanner uses the exchanges' public market-data endpoints and does not place 
 - [BingX API documentation](https://bingx-api.github.io/docs/)
 - [Binance USD-M Futures API documentation](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api)
 
+BingX requests use the official endpoint first. If the direct network request fails,
+the scanner retries through the configured Jina Reader relay and uses that route for
+the rest of that client session. This relay receives only public market-data requests;
+set `BINGX_READER_PROXY_URL` to an empty value to disable it, or change it to a
+compatible Jina Reader URL when using a different BingX API base URL.
+
 ## Requirements
 
 - Python 3.10 or newer.

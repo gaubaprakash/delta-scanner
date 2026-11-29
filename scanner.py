@@ -26,6 +26,7 @@ INTERVAL_SECONDS = 15 * 60
 CANDLE_COUNT = 120
 CANDLE_REQUEST_COUNT = CANDLE_COUNT + 1
 MIN_CANDLES = 50
+DEFAULT_BINGX_READER_PROXY_URL = "https://r.jina.ai/http://open-api.bingx.com"
 IST_TIMEZONE = timezone(timedelta(hours=5, minutes=30), name="IST")
 TIMEFRAME_SECONDS = {
     "15m": INTERVAL_SECONDS,
@@ -278,6 +279,7 @@ class BingXClient:
         base_url: str,
         timeout: int = 20,
         timeframe: str = "15m",
+        reader_proxy_url: str | None = None,
     ) -> None:
         if timeframe not in TIMEFRAME_SECONDS:
             raise ValueError(f"Unsupported timeframe: {timeframe}")
@@ -285,27 +287,92 @@ class BingXClient:
         self.timeout = timeout
         self.timeframe = timeframe
         self.interval_seconds = TIMEFRAME_SECONDS[timeframe]
+        self.reader_proxy_url = reader_proxy_url.rstrip("/") if reader_proxy_url else None
+        self._reader_proxy_active = False
 
-    def _get_json(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
-        query = urlencode(params)
-        url = f"{self.base_url}{path}?{query}"
+    def _read_url(self, url: str, via_reader_proxy: bool = False) -> bytes:
         request = Request(
             url,
             headers={
-                "Accept": "application/json",
+                "Accept": "text/plain" if via_reader_proxy else "application/json",
                 "User-Agent": "delta-scanner/1.0",
             },
         )
-        try:
-            with urlopen(request, timeout=self.timeout) as response:
-                body = response.read()
-        except HTTPError as exc:
-            raise MarketDataApiError(f"BingX API returned HTTP {exc.code} for {path}") from exc
-        except (URLError, TimeoutError, OSError) as exc:
-            raise MarketDataApiError(f"BingX API request failed for {path}: {exc}") from exc
+        with urlopen(request, timeout=self.timeout) as response:
+            return response.read()
+
+    def _get_json(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        query = urlencode(params)
+        query_string = f"?{query}" if query else ""
+        direct_url = f"{self.base_url}{path}{query_string}"
+        reader_url = (
+            f"{self.reader_proxy_url}{path}{query_string}"
+            if self.reader_proxy_url
+            else None
+        )
+        via_reader_proxy = self._reader_proxy_active
 
         try:
-            payload = json.loads(body)
+            if via_reader_proxy and reader_url is not None:
+                try:
+                    body = self._read_url(reader_url, via_reader_proxy=True)
+                except (HTTPError, URLError, TimeoutError, OSError) as proxy_exc:
+                    try:
+                        body = self._read_url(direct_url)
+                    except HTTPError as direct_exc:
+                        raise MarketDataApiError(
+                            f"BingX reader proxy and direct API requests failed for "
+                            f"{path}: proxy HTTP {proxy_exc.code}; direct HTTP "
+                            f"{direct_exc.code}"
+                        ) from direct_exc
+                    except (URLError, TimeoutError, OSError) as direct_exc:
+                        raise MarketDataApiError(
+                            f"BingX reader proxy and direct API requests failed for "
+                            f"{path}: {proxy_exc}; {direct_exc}"
+                        ) from direct_exc
+                    self._reader_proxy_active = False
+                    via_reader_proxy = False
+            else:
+                via_reader_proxy = False
+                try:
+                    body = self._read_url(direct_url)
+                except HTTPError as exc:
+                    raise MarketDataApiError(
+                        f"BingX API returned HTTP {exc.code} for {path}"
+                    ) from exc
+                except (URLError, TimeoutError, OSError) as direct_exc:
+                    if reader_url is None:
+                        raise MarketDataApiError(
+                            f"BingX API request failed for {path}: {direct_exc}"
+                        ) from direct_exc
+                    try:
+                        body = self._read_url(reader_url, via_reader_proxy=True)
+                    except HTTPError as proxy_exc:
+                        raise MarketDataApiError(
+                            f"BingX direct request failed for {path}: {direct_exc}; "
+                            f"reader proxy returned HTTP {proxy_exc.code}"
+                        ) from proxy_exc
+                    except (URLError, TimeoutError, OSError) as proxy_exc:
+                        raise MarketDataApiError(
+                            f"BingX direct and reader proxy requests failed for "
+                            f"{path}: {direct_exc}; {proxy_exc}"
+                        ) from proxy_exc
+                    self._reader_proxy_active = True
+                    via_reader_proxy = True
+        except HTTPError as exc:
+            raise MarketDataApiError(f"BingX API returned HTTP {exc.code} for {path}") from exc
+
+        try:
+            response_text = body.decode("utf-8")
+            if via_reader_proxy:
+                marker = "Markdown Content:"
+                _, found, response_text = response_text.partition(marker)
+                if not found:
+                    raise MarketDataApiError(
+                        f"BingX reader proxy returned an unrecognized response for {path}"
+                    )
+                response_text = response_text.strip()
+            payload = json.loads(response_text)
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise MarketDataApiError(f"BingX API returned invalid JSON for {path}") from exc
         if not isinstance(payload, dict) or payload.get("code") != 0:
@@ -1232,6 +1299,10 @@ def create_scanner(
         "BINGX_API_BASE_URL",
         "https://open-api.bingx.com",
     ).strip()
+    bingx_reader_proxy_url = os.environ.get(
+        "BINGX_READER_PROXY_URL",
+        DEFAULT_BINGX_READER_PROXY_URL,
+    ).strip()
     binance_base_url = os.environ.get(
         "BINANCE_API_BASE_URL",
         "https://fapi.binance.com",
@@ -1240,6 +1311,8 @@ def create_scanner(
         raise ValueError("DELTA_API_BASE_URL must use HTTPS")
     if not bingx_base_url.startswith("https://"):
         raise ValueError("BINGX_API_BASE_URL must use HTTPS")
+    if bingx_reader_proxy_url and not bingx_reader_proxy_url.startswith("https://"):
+        raise ValueError("BINGX_READER_PROXY_URL must use HTTPS")
     if not binance_base_url.startswith("https://"):
         raise ValueError("BINANCE_API_BASE_URL must use HTTPS")
 
@@ -1271,9 +1344,18 @@ def create_scanner(
         ):
             store = AlertStore(directory / state_paths[timeframe][exchange])
             stores.append(store)
+            market_data = (
+                BingXClient(
+                    base_url,
+                    timeframe=timeframe,
+                    reader_proxy_url=bingx_reader_proxy_url or None,
+                )
+                if client_type is BingXClient
+                else client_type(base_url, timeframe=timeframe)
+            )
             scanners.append(
                 Scanner(
-                    client_type(base_url, timeframe=timeframe),
+                    market_data,
                     store,
                     telegram,
                     dry_run,
