@@ -34,6 +34,7 @@ TIMEFRAME_SECONDS = {
     "1d": 24 * 60 * 60,
 }
 TIMEFRAME_LABELS = {"15m": "15-minute", "1h": "1-hour", "1d": "daily"}
+ACTIVE_TIMEFRAMES = ("1h", "1d")
 TIMEFRAME_SYMBOL_ENV = {
     ("delta", "15m"): "DELTA_15M_SYMBOLS",
     ("delta", "1h"): "DELTA_1H_SYMBOLS",
@@ -85,6 +86,7 @@ def _google_sheet_symbol_config() -> dict[str, set[str]]:
     if not rows:
         _sheet_symbol_cache["symbols"] = (now, config)
         return config
+    
 
     first_row = [cell.strip() for cell in rows[0]]
     env_names = set(TIMEFRAME_SYMBOL_ENV.values())
@@ -147,6 +149,7 @@ STRATEGY_SETUPS = (
     "ma_st_vwap_pullback_short",
     "ma_st_vwap_breakout_long",
     "ma_st_vwap_breakout_short",
+    "ma_st vwap_pullback_short",
 )
 SETUP_LABELS = {
     "overbought_bullish": "RSI > 70 and bullish MACD",
@@ -1271,7 +1274,9 @@ def create_scanner(
 ) -> tuple[MultiExchangeScanner, AlertStoreCollection]:
     load_environment_file()
     telegram = None if dry_run else telegram_client_from_environment()
-    selected_timeframes = timeframes or tuple(TIMEFRAME_SECONDS)
+    selected_timeframes = timeframes or ACTIVE_TIMEFRAMES
+    if "15m" in selected_timeframes:
+        raise ValueError("15-minute scanning is disabled; use 1h or 1d")
     if any(timeframe not in TIMEFRAME_SECONDS for timeframe in selected_timeframes):
         raise ValueError(f"Unsupported timeframe in {selected_timeframes}")
     delta_base_url = os.environ.get(

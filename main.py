@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 
 from scanner import (
+    ACTIVE_TIMEFRAMES,
     ExchangeScanError,
     IST_TIMEZONE,
     MarketDataApiError,
@@ -30,8 +31,8 @@ class ISTFormatter(logging.Formatter):
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Scan Delta Exchange, BingX, and Binance USD-M perpetuals for 15-minute "
-            "RSI/MACD/EMA50 signals, plus optional hourly and daily scans."
+            "Scan Delta Exchange, BingX, and Binance USD-M perpetuals for hourly "
+            "and daily RSI/MACD/EMA50 signals."
         )
     )
     parser.add_argument(
@@ -46,9 +47,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--timeframe",
-        choices=("15m", "1h", "1d", "all"),
-        default="all",
-        help="Timeframe to scan; defaults to all configured timeframes.",
+        choices=("1h", "1d", "all"),
+        default="1h",
+        help="Timeframe to scan; defaults to 1-hour candles.",
     )
     parser.add_argument(
         "--telegram-chat-id",
@@ -71,7 +72,7 @@ def main() -> int:
             return 0
 
         timeframes = (
-            tuple(TIMEFRAME_SECONDS)
+            ACTIVE_TIMEFRAMES
             if args.timeframe == "all"
             else (args.timeframe,)
         )

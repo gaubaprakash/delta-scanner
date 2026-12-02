@@ -874,6 +874,28 @@ class EnvironmentFileTests(unittest.TestCase):
 
 
 class ScannerCreationTests(unittest.TestCase):
+    def test_15m_scanning_is_disabled_and_default_is_hourly_and_daily(self) -> None:
+        with (
+            patch("scanner.load_environment_file"),
+            patch.dict("os.environ", {"BINANCE_ENABLED": "false"}, clear=True),
+        ):
+            with self.assertRaisesRegex(ValueError, "15-minute scanning is disabled"):
+                create_scanner(dry_run=True, timeframes=("15m",))
+
+        with (
+            patch("scanner.load_environment_file"),
+            patch("scanner.AlertStore"),
+            patch.dict("os.environ", {"BINANCE_ENABLED": "false"}, clear=True),
+        ):
+            scanner, stores = create_scanner(dry_run=True)
+        try:
+            self.assertEqual(
+                {item.timeframe for item in scanner.scanners},
+                {"1h", "1d"},
+            )
+        finally:
+            stores.close()
+
     def test_binance_is_enabled_by_default_and_can_be_disabled(self) -> None:
         for setting, expected_exchanges in (
             (None, ["Delta Exchange", "BingX", "Binance USD-M Futures"]),
@@ -890,7 +912,7 @@ class ScannerCreationTests(unittest.TestCase):
                 ):
                     scanner, stores = create_scanner(
                         dry_run=True,
-                        timeframes=("15m",),
+                        timeframes=("1h",),
                     )
                 try:
                     self.assertEqual(
@@ -906,7 +928,7 @@ class ScannerCreationTests(unittest.TestCase):
             patch.dict("os.environ", {"BINANCE_ENABLED": "sometimes"}, clear=True),
         ):
             with self.assertRaisesRegex(ValueError, "BINANCE_ENABLED must be true or false"):
-                create_scanner(dry_run=True, timeframes=("15m",))
+                create_scanner(dry_run=True, timeframes=("1h",))
 
 
 class AlertStoreTests(unittest.TestCase):

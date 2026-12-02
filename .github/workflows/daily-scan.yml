@@ -5,7 +5,6 @@ on:
     branches:
       - main
   schedule:
-    - cron: "0,15,30,45 * * * *"
     - cron: "0 * * * *"
     - cron: "0 0 * * *"
   workflow_dispatch:
@@ -29,9 +28,6 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
-            delta_scanner_state.sqlite3
-            bingx_scanner_state.sqlite3
-            binance_futures_scanner_state.sqlite3
             delta_scanner_1h_state.sqlite3
             bingx_scanner_1h_state.sqlite3
             binance_futures_scanner_1h_state.sqlite3
@@ -42,16 +38,6 @@ jobs:
           restore-keys: |
             scanner-state-
             delta-state-
-
-      - name: Run 15-minute scan
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || github.event.schedule == '0,15,30,45 * * * *'
-        run: python main.py --once --timeframe 15m
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GOOGLE_SHEET_CSV_URL: https://docs.google.com/spreadsheets/d/17UN3-QGibe42Uin-UuehGyQFj2qw9AiIBxa9dF3oqxE/gviz/tq?tqx=out:csv&sheet=Symbol_Database
-          DELTA_API_BASE_URL: https://api.india.delta.exchange
-          BINGX_API_BASE_URL: https://open-api.bingx.com
 
       - name: Run hourly scan
         if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 * * * *'
@@ -78,9 +64,6 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: |
-            delta_scanner_state.sqlite3
-            bingx_scanner_state.sqlite3
-            binance_futures_scanner_state.sqlite3
             delta_scanner_1h_state.sqlite3
             bingx_scanner_1h_state.sqlite3
             binance_futures_scanner_1h_state.sqlite3
