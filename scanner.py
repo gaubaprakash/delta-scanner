@@ -789,15 +789,29 @@ class TelegramClient:
     def print_chat_ids(self) -> None:
         payload = self._request("getUpdates")
         updates = payload.get("result", [])
-        chat_ids = {
-            str(message["chat"]["id"])
-            for update in updates
-            for message in (update.get("message") or update.get("channel_post") or [],)
-            if isinstance(message, dict) and isinstance(message.get("chat"), dict)
-            and "id" in message["chat"]
-        }
+        chat_ids: set[str] = set()
+        update_fields = (
+            "message",
+            "edited_message",
+            "channel_post",
+            "edited_channel_post",
+            "my_chat_member",
+            "chat_member",
+        )
+        for update in updates:
+            if not isinstance(update, dict):
+                continue
+            for field_name in update_fields:
+                event = update.get(field_name)
+                chat = event.get("chat") if isinstance(event, dict) else None
+                if isinstance(chat, dict) and "id" in chat:
+                    chat_ids.add(str(chat["id"]))
+
         if not chat_ids:
-            print("No chats found. Send /start to your bot, then run this command again.")
+            print(
+                "No chat updates found. Send a new message or /start@YourBotUsername "
+                "in the group, then run this command again."
+            )
             return
         print("Telegram chat IDs:")
         for chat_id in sorted(chat_ids):

@@ -970,6 +970,24 @@ class AlertStoreTests(unittest.TestCase):
             with self.assertRaisesRegex(TelegramError, "chat not found"):
                 TelegramClient("token", "chat").send("test")
 
+    def test_telegram_chat_id_lookup_includes_group_membership_updates(self) -> None:
+        client = TelegramClient("token", "")
+        with patch.object(
+            client,
+            "_request",
+            return_value={
+                "ok": True,
+                "result": [
+                    {"my_chat_member": {"chat": {"id": -123, "type": "group"}}}
+                ],
+            },
+        ):
+            with patch("builtins.print") as print_output:
+                client.print_chat_ids()
+
+        print_output.assert_any_call("Telegram chat IDs:")
+        print_output.assert_any_call("-123")
+
     def test_log_timestamps_are_formatted_in_ist(self) -> None:
         record = logging.LogRecord("test", logging.INFO, "", 0, "test", (), None)
         record.created = 0
