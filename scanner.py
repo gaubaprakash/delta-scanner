@@ -149,7 +149,6 @@ STRATEGY_SETUPS = (
     "ma_st_vwap_pullback_short",
     "ma_st_vwap_breakout_long",
     "ma_st_vwap_breakout_short",
-    "ma_st vwap_pullback_short",
 )
 SETUP_LABELS = {
     "overbought_bullish": "RSI > 70 and bullish MACD",
@@ -788,7 +787,9 @@ class TelegramClient:
 
     def print_chat_ids(self) -> None:
         payload = self._request("getUpdates")
-        updates = payload.get("result", [])
+        updates = payload.get("result")
+        if not isinstance(updates, list):
+            raise TelegramError("Telegram getUpdates response omitted update details")
         chat_ids: set[str] = set()
         update_fields = (
             "message",
@@ -1129,9 +1130,9 @@ class Scanner:
         if not new_signals:
             if not defer_notifications:
                 LOGGER.info(
-                        "%s %s scan complete: %d contracts checked, no new signals",
-                        self.exchange,
-                        self.timeframe,
+                    "%s %s scan complete: %d contracts checked, no new signals",
+                    self.exchange,
+                    self.timeframe,
                     len(scans),
                 )
             return []

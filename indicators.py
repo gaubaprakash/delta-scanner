@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Sequence
 
 
@@ -32,8 +33,8 @@ def _ema(values: Sequence[float], period: int) -> list[float | None]:
 def calculate_indicators(closes: Sequence[float]) -> Indicators:
     if len(closes) < 50:
         raise ValueError("At least 50 closed candles are required")
-    if any(value <= 0 for value in closes):
-        raise ValueError("Closing prices must be positive")
+    if any(not isfinite(value) or value <= 0 for value in closes):
+        raise ValueError("Closing prices must be finite and positive")
 
     gains: list[float] = []
     losses: list[float] = []

@@ -85,10 +85,16 @@ perpetual contract.
 
 ## Run
 
-Run continuously, scanning each timeframe at its own cadence:
+Run a continuous hourly scan (the default):
 
 ```powershell
 python main.py
+```
+
+To scan all enabled timeframes continuously:
+
+```powershell
+python main.py --timeframe all
 ```
 
 ## GitHub Actions automation

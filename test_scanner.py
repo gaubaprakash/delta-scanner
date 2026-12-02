@@ -58,6 +58,12 @@ class IndicatorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             calculate_indicators([100.0] * 49 + [0.0])
 
+    def test_indicator_calculation_rejects_non_finite_closes(self) -> None:
+        for invalid_close in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(invalid_close=invalid_close):
+                with self.assertRaisesRegex(ValueError, "finite and positive"):
+                    calculate_indicators([100.0] * 49 + [invalid_close])
+
     def test_signal_combinations_are_independent_and_strict(self) -> None:
         overbought = Indicators(rsi=71, macd=2, macd_signal=1, close=101, ema50=100)
         oversold = Indicators(rsi=29, macd=-2, macd_signal=-1, close=99, ema50=100)
@@ -987,6 +993,12 @@ class AlertStoreTests(unittest.TestCase):
 
         print_output.assert_any_call("Telegram chat IDs:")
         print_output.assert_any_call("-123")
+
+    def test_telegram_chat_id_lookup_rejects_malformed_update_list(self) -> None:
+        client = TelegramClient("token", "")
+        with patch.object(client, "_request", return_value={"ok": True, "result": None}):
+            with self.assertRaisesRegex(TelegramError, "omitted update details"):
+                client.print_chat_ids()
 
     def test_log_timestamps_are_formatted_in_ist(self) -> None:
         record = logging.LogRecord("test", logging.INFO, "", 0, "test", (), None)
