@@ -5,8 +5,9 @@ on:
     branches:
       - main
   schedule:
-    - cron: "0 * * * *"
-    - cron: "0 0 * * *"
+    - cron: "2,17,32,47 * * * *"
+    - cron: "2 * * * *"
+    - cron: "2 0 * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,6 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BINANCE_ENABLED: "false"
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      GOOGLE_SHEET_CSV_URL: https://docs.google.com/spreadsheets/d/17UN3-QGibe42Uin-UuehGyQFj2qw9AiIBxa9dF3oqxE/gviz/tq?tqx=out:csv&sheet=Symbol_Database
+      DELTA_API_BASE_URL: https://api.india.delta.exchange
+      BINGX_API_BASE_URL: https://open-api.bingx.com
     steps:
       - uses: actions/checkout@v4
 
@@ -24,7 +30,8 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Restore scanner state
+      - name: Restore legacy scanner state
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -34,40 +41,88 @@ jobs:
             delta_scanner_1d_state.sqlite3
             bingx_scanner_1d_state.sqlite3
             binance_futures_scanner_1d_state.sqlite3
-          key: scanner-state-${{ github.run_id }}
+          key: scanner-state-migration-${{ github.run_id }}
           restore-keys: |
             scanner-state-
             delta-state-
 
+      - name: Restore 15-minute scanner state
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2,17,32,47 * * * *'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            delta_scanner_state.sqlite3
+            bingx_scanner_state.sqlite3
+            binance_futures_scanner_state.sqlite3
+          key: scanner-15m-state-${{ github.run_id }}
+          restore-keys: |
+            scanner-15m-state-
+            scanner-state-
+
+      - name: Restore hourly scanner state
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 * * * *'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            delta_scanner_1h_state.sqlite3
+            bingx_scanner_1h_state.sqlite3
+            binance_futures_scanner_1h_state.sqlite3
+          key: scanner-1h-state-${{ github.run_id }}
+          restore-keys: |
+            scanner-1h-state-
+            scanner-state-
+
+      - name: Restore daily scanner state
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 0 * * *'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            delta_scanner_1d_state.sqlite3
+            bingx_scanner_1d_state.sqlite3
+            binance_futures_scanner_1d_state.sqlite3
+          key: scanner-1d-state-${{ github.run_id }}
+          restore-keys: |
+            scanner-1d-state-
+            scanner-state-
+
+      - name: Run 15-minute scan
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2,17,32,47 * * * *'
+        run: python main.py --once --timeframe 15m
+
       - name: Run hourly scan
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 * * * *'
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 * * * *'
         run: python main.py --once --timeframe 1h
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GOOGLE_SHEET_CSV_URL: https://docs.google.com/spreadsheets/d/17UN3-QGibe42Uin-UuehGyQFj2qw9AiIBxa9dF3oqxE/gviz/tq?tqx=out:csv&sheet=Symbol_Database
-          DELTA_API_BASE_URL: https://api.india.delta.exchange
-          BINGX_API_BASE_URL: https://open-api.bingx.com
 
       - name: Run daily scan
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 0 * * *'
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 0 * * *'
         run: python main.py --once --timeframe 1d
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GOOGLE_SHEET_CSV_URL: https://docs.google.com/spreadsheets/d/17UN3-QGibe42Uin-UuehGyQFj2qw9AiIBxa9dF3oqxE/gviz/tq?tqx=out:csv&sheet=Symbol_Database
-          DELTA_API_BASE_URL: https://api.india.delta.exchange
-          BINGX_API_BASE_URL: https://open-api.bingx.com
 
-      - name: Save scanner state
-        if: always()
+      - name: Save 15-minute scanner state
+        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '2,17,32,47 * * * *')
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            delta_scanner_state.sqlite3
+            bingx_scanner_state.sqlite3
+            binance_futures_scanner_state.sqlite3
+          key: scanner-15m-state-${{ github.run_id }}
+
+      - name: Save hourly scanner state
+        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '2 * * * *')
         uses: actions/cache/save@v4
         with:
           path: |
             delta_scanner_1h_state.sqlite3
             bingx_scanner_1h_state.sqlite3
             binance_futures_scanner_1h_state.sqlite3
+          key: scanner-1h-state-${{ github.run_id }}
+
+      - name: Save daily scanner state
+        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '2 0 * * *')
+        uses: actions/cache/save@v4
+        with:
+          path: |
             delta_scanner_1d_state.sqlite3
             bingx_scanner_1d_state.sqlite3
             binance_futures_scanner_1d_state.sqlite3
-          key: scanner-state-${{ github.run_id }}
+          key: scanner-1d-state-${{ github.run_id }}

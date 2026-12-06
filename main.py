@@ -31,8 +31,8 @@ class ISTFormatter(logging.Formatter):
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Scan Delta Exchange, BingX, and Binance USD-M perpetuals for hourly "
-            "and daily RSI/MACD/EMA50 signals."
+            "Scan Delta Exchange, BingX, and Binance USD-M perpetuals for "
+            "15-minute, hourly, and daily RSI/MACD/EMA50 signals."
         )
     )
     parser.add_argument(
@@ -47,7 +47,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--timeframe",
-        choices=("1h", "1d", "all"),
+        choices=("15m", "1h", "1d", "all"),
         default="1h",
         help="Timeframe to scan; defaults to 1-hour candles.",
     )

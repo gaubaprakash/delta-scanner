@@ -34,7 +34,7 @@ TIMEFRAME_SECONDS = {
     "1d": 24 * 60 * 60,
 }
 TIMEFRAME_LABELS = {"15m": "15-minute", "1h": "1-hour", "1d": "daily"}
-ACTIVE_TIMEFRAMES = ("1h", "1d")
+ACTIVE_TIMEFRAMES = ("15m", "1h", "1d")
 TIMEFRAME_SYMBOL_ENV = {
     ("delta", "15m"): "DELTA_15M_SYMBOLS",
     ("delta", "1h"): "DELTA_1H_SYMBOLS",
@@ -892,7 +892,7 @@ def _format_messages(
             current = header
             for signal in matching_signals:
                 candle_at = datetime.fromtimestamp(
-                    signal.candle_time,
+                    signal.candle_time + TIMEFRAME_SECONDS[signal.timeframe],
                     IST_TIMEZONE,
                 ).strftime("%Y-%m-%d %H:%M IST")
                 rsi = signal.plan.rsi if signal.plan else signal.indicators.rsi
@@ -909,7 +909,7 @@ def _format_messages(
                     f"signal {macd_signal:.6g}\n"
                     f"Close {signal.indicators.close:.6g} | "
                     f"EMA50 {ema50:.6g}\n"
-                    f"Candle: {candle_at}"
+                    f"Candle close: {candle_at}"
                 )
                 if signal.plan is not None:
                     plan = signal.plan
@@ -1290,8 +1290,6 @@ def create_scanner(
     load_environment_file()
     telegram = None if dry_run else telegram_client_from_environment()
     selected_timeframes = timeframes or ACTIVE_TIMEFRAMES
-    if "15m" in selected_timeframes:
-        raise ValueError("15-minute scanning is disabled; use 1h or 1d")
     if any(timeframe not in TIMEFRAME_SECONDS for timeframe in selected_timeframes):
         raise ValueError(f"Unsupported timeframe in {selected_timeframes}")
     delta_base_url = os.environ.get(

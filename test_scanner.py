@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
 from indicators import Indicators, calculate_indicators, matching_setups
-from main import ISTFormatter
+from main import ISTFormatter, parse_args
 from scanner import (
     AlertStore,
     BinanceUsdMFuturesClient,
@@ -880,13 +880,20 @@ class EnvironmentFileTests(unittest.TestCase):
 
 
 class ScannerCreationTests(unittest.TestCase):
-    def test_15m_scanning_is_disabled_and_default_is_hourly_and_daily(self) -> None:
+    def test_15m_scanning_is_enabled_and_default_includes_all_timeframes(self) -> None:
         with (
             patch("scanner.load_environment_file"),
+            patch("scanner.AlertStore"),
             patch.dict("os.environ", {"BINANCE_ENABLED": "false"}, clear=True),
         ):
-            with self.assertRaisesRegex(ValueError, "15-minute scanning is disabled"):
-                create_scanner(dry_run=True, timeframes=("15m",))
+            scanner, stores = create_scanner(dry_run=True, timeframes=("15m",))
+        try:
+            self.assertEqual(
+                {item.timeframe for item in scanner.scanners},
+                {"15m"},
+            )
+        finally:
+            stores.close()
 
         with (
             patch("scanner.load_environment_file"),
@@ -897,10 +904,14 @@ class ScannerCreationTests(unittest.TestCase):
         try:
             self.assertEqual(
                 {item.timeframe for item in scanner.scanners},
-                {"1h", "1d"},
+                {"15m", "1h", "1d"},
             )
         finally:
             stores.close()
+
+    def test_cli_accepts_15m_timeframe(self) -> None:
+        with patch("sys.argv", ["main.py", "--timeframe", "15m"]):
+            self.assertEqual(parse_args().timeframe, "15m")
 
     def test_binance_is_enabled_by_default_and_can_be_disabled(self) -> None:
         for setting, expected_exchanges in (
@@ -1140,7 +1151,7 @@ class AlertStoreTests(unittest.TestCase):
         )
         self.assertIn("BULLUSD: RSI > 70 and bullish MACD", messages[0][0])
         self.assertIn("BEARUSD: RSI < 30 and bearish MACD", messages[0][0])
-        self.assertIn("Candle: 1970-01-01 05:45 IST", messages[0][0])
+        self.assertIn("Candle close: 1970-01-01 06:00 IST", messages[0][0])
         self.assertTrue(
             messages[1][0].startswith(
                 "BingX | 15-minute signals (completed candle)"
@@ -1148,6 +1159,19 @@ class AlertStoreTests(unittest.TestCase):
         )
         self.assertIn("BINGX-BULL: RSI > 70 and bullish MACD", messages[1][0])
         self.assertNotIn("BEARUSD", messages[1][0])
+
+    def test_daily_message_shows_candle_close_time(self) -> None:
+        signal = Signal(
+            product=Product("BTC-USDT", "perpetual"),
+            setup="overbought_bullish",
+            candle_time=0,
+            indicators=Indicators(75, 2, 1, 101, 100),
+            timeframe="1d",
+        )
+
+        message = _format_messages([signal])[0][0]
+
+        self.assertIn("Candle close: 1970-01-02 05:30 IST", message)
 
     def test_signals_are_grouped_by_exchange_and_timeframe(self) -> None:
         signals = [
