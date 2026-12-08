@@ -1,6 +1,6 @@
 # Delta Exchange, BingX, and Binance multi-timeframe signal scanner
 
-This standalone Python service scans configured Delta Exchange, BingX, and Binance USD-M Futures perpetual contracts using completed **15-minute, 1-hour, and daily candles**. It retains the existing RSI/MACD/EMA50 alerts and adds a separate MA/ST/VWAP strategy, so either strategy can alert independently:
+This standalone Python service scans configured Delta Exchange, BingX, and Binance USD-M Futures perpetual contracts using completed **1-hour and daily candles**. It retains the existing RSI/MACD/EMA50 alerts and adds a separate MA/ST/VWAP strategy, so either strategy can alert independently:
 
 - Existing long/short setups: RSI > 70 with bullish MACD and close > EMA50, or RSI < 30 with bearish MACD and close < EMA50.
 - Added MA/ST/VWAP setups: EMA(9/26/50), SuperTrend(10,3) and SuperTrend(20,5), UTC-session VWAP, RSI(14), MACD(12,26,9), and PVT confirmation for pullback and breakout entries.
@@ -13,7 +13,7 @@ Session VWAP uses HLC3 weighted by candle volume and resets at UTC midnight. On 
 - **Mode B breakout:** Requires a close crossing ST10, EMA9/26 crossing within the last three candles, MACD/RSI/PVT confirmation, and the directional ST10 flip. It can trigger from neutral conditions if these breakout confirmations pass.
 - **Risk plan:** Initial stop is beyond the more conservative of ST10 and the five-candle swing, with a 0.15 × ATR(14) buffer. TP1 is 1.5R, or ST20 for a countertrend breakout when that target is on the profitable side. The alert recommends taking 50% at TP1, moving the stop to breakeven plus fees, and trailing the rest on ST10 candle closes. It also states the RSI/EMA cross exit condition.
 
-Only new signal alerts are sent, grouped by exchange and timeframe. No-match notices and their diagnostic explanations are not sent. Incomplete exchange/timeframe scans are retried every 60 seconds until complete, without repeating already completed pairs. The workflow scans 15-minute candles at 02, 17, 32, and 47 minutes past each UTC hour, hourly candles at 02 minutes past each UTC hour, and daily candles at 00:02 UTC (05:32 IST). A signal is sent once while the condition remains true for that exchange, symbol, and timeframe; it can alert again if the condition first becomes false and later true again. Alert state is stored separately for each exchange, timeframe, and setup.
+Only new signal alerts are sent, grouped by exchange and timeframe. No-match notices and their diagnostic explanations are not sent. Incomplete exchange/timeframe scans are retried every 60 seconds until complete, without repeating already completed pairs. This repository scans hourly candles at 02 minutes past each UTC hour and daily candles at 00:02 UTC (05:32 IST). 15-minute scans are maintained separately in the [delta-scanner-15m repository](https://github.com/gaubaprakash/delta-scanner-15m). A signal is sent once while the condition remains true for that exchange, symbol, and timeframe; it can alert again if the condition first becomes false and later true again. Alert state is stored separately for each exchange, timeframe, and setup.
 
 The scanner uses the exchanges' public market-data endpoints and does not place trades or require an API key:
 
@@ -99,20 +99,19 @@ python main.py --timeframe all
 
 ## GitHub Actions automation
 
-The `Delta scanner` workflow runs 15-minute scans at 02, 17, 32, and 47 minutes past each UTC hour, hourly scans at 02 minutes past each UTC hour, and daily scans at 00:02 UTC (05:32 IST). GitHub Actions scheduled runs can be delayed. Add `TELEGRAM_BOT_TOKEN`
+The `Delta scanner` workflow runs hourly scans at 02 minutes past each UTC hour and daily scans at 00:02 UTC (05:32 IST). GitHub Actions scheduled runs can be delayed. Add `TELEGRAM_BOT_TOKEN`
 and `TELEGRAM_CHAT_ID` as repository secrets under **Settings → Secrets and variables
 → Actions**. You can also start a scan manually from the repository's **Actions** tab.
 
 Run all enabled timeframes once:
 
 ```powershell
-python main.py --once
+python main.py --once --timeframe all
 ```
 
 Run one timeframe:
 
 ```powershell
-python main.py --once --timeframe 15m
 python main.py --once --timeframe 1h
 python main.py --once --timeframe 1d
 ```

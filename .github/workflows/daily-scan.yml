@@ -5,7 +5,6 @@ on:
     branches:
       - main
   schedule:
-    - cron: "2,17,32,47 * * * *"
     - cron: "2 * * * *"
     - cron: "2 0 * * *"
   workflow_dispatch:
@@ -46,19 +45,6 @@ jobs:
             scanner-state-
             delta-state-
 
-      - name: Restore 15-minute scanner state
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2,17,32,47 * * * *'
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            delta_scanner_state.sqlite3
-            bingx_scanner_state.sqlite3
-            binance_futures_scanner_state.sqlite3
-          key: scanner-15m-state-${{ github.run_id }}
-          restore-keys: |
-            scanner-15m-state-
-            scanner-state-
-
       - name: Restore hourly scanner state
         if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 * * * *'
         uses: actions/cache/restore@v4
@@ -85,10 +71,6 @@ jobs:
             scanner-1d-state-
             scanner-state-
 
-      - name: Run 15-minute scan
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2,17,32,47 * * * *'
-        run: python main.py --once --timeframe 15m
-
       - name: Run hourly scan
         if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 * * * *'
         run: python main.py --once --timeframe 1h
@@ -96,16 +78,6 @@ jobs:
       - name: Run daily scan
         if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 0 * * *'
         run: python main.py --once --timeframe 1d
-
-      - name: Save 15-minute scanner state
-        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '2,17,32,47 * * * *')
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            delta_scanner_state.sqlite3
-            bingx_scanner_state.sqlite3
-            binance_futures_scanner_state.sqlite3
-          key: scanner-15m-state-${{ github.run_id }}
 
       - name: Save hourly scanner state
         if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '2 * * * *')

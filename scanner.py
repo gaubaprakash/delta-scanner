@@ -34,7 +34,7 @@ TIMEFRAME_SECONDS = {
     "1d": 24 * 60 * 60,
 }
 TIMEFRAME_LABELS = {"15m": "15-minute", "1h": "1-hour", "1d": "daily"}
-ACTIVE_TIMEFRAMES = ("15m", "1h", "1d")
+ACTIVE_TIMEFRAMES = ("1h", "1d")
 TIMEFRAME_SYMBOL_ENV = {
     ("delta", "15m"): "DELTA_15M_SYMBOLS",
     ("delta", "1h"): "DELTA_1H_SYMBOLS",
@@ -1290,6 +1290,8 @@ def create_scanner(
     load_environment_file()
     telegram = None if dry_run else telegram_client_from_environment()
     selected_timeframes = timeframes or ACTIVE_TIMEFRAMES
+    if "15m" in selected_timeframes:
+        raise ValueError("15-minute scanning is handled by delta-scanner-15m")
     if any(timeframe not in TIMEFRAME_SECONDS for timeframe in selected_timeframes):
         raise ValueError(f"Unsupported timeframe in {selected_timeframes}")
     delta_base_url = os.environ.get(
