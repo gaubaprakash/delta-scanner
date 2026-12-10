@@ -885,7 +885,7 @@ def _format_messages(
                 continue
 
             header = (
-                f"{exchange} | {TIMEFRAME_LABELS[timeframe]} "
+                f"DS | {exchange} | {TIMEFRAME_LABELS[timeframe]} "
                 "signals (completed candle)"
             )
             current_batch: list[Signal] = []
