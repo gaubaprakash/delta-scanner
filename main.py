@@ -20,6 +20,11 @@ from scanner import (
 INCOMPLETE_SCAN_RETRY_SECONDS = 60
 
 
+def _next_scan_at(timeframe: str, now: float) -> int:
+    interval = TIMEFRAME_SECONDS[timeframe]
+    return ((int(now) + interval - 1) // interval) * interval
+
+
 class ISTFormatter(logging.Formatter):
     def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
         timestamp = datetime.fromtimestamp(record.created, IST_TIMEZONE)
@@ -48,8 +53,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--timeframe",
         choices=("1h", "1d", "all"),
-        default="1h",
-        help="Timeframe to scan; defaults to 1-hour candles.",
+        default="all",
+        help="Timeframe to scan; defaults to both 1-hour and daily candles.",
     )
     parser.add_argument(
         "--telegram-chat-id",
@@ -89,7 +94,10 @@ def main() -> int:
                     return 1
                 return 0
 
-            next_scans = {timeframe: time.time() for timeframe in timeframes}
+            next_scans = {
+                timeframe: _next_scan_at(timeframe, time.time())
+                for timeframe in timeframes
+            }
             while True:
                 now = time.time()
                 due_timeframes = {
@@ -113,10 +121,10 @@ def main() -> int:
                                 completed_at + INCOMPLETE_SCAN_RETRY_SECONDS
                             )
                             continue
-                        interval = TIMEFRAME_SECONDS[timeframe]
-                        next_scans[timeframe] = (
-                            int(completed_at // interval) + 1
-                        ) * interval
+                        next_scans[timeframe] = _next_scan_at(
+                            timeframe,
+                            completed_at,
+                        )
 
                 next_scan = min(next_scans.values())
                 try:

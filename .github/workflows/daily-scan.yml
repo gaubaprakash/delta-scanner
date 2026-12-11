@@ -5,8 +5,8 @@ on:
     branches:
       - main
   schedule:
-    - cron: "2 * * * *"
-    - cron: "2 0 * * *"
+    - cron: "0 * * * *"
+    - cron: "0 0 * * *"
   workflow_dispatch:
 
 permissions:
@@ -46,7 +46,7 @@ jobs:
             delta-state-
 
       - name: Restore hourly scanner state
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 * * * *'
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 * * * *'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -59,7 +59,7 @@ jobs:
             scanner-state-
 
       - name: Restore daily scanner state
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 0 * * *'
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 0 * * *'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -72,15 +72,15 @@ jobs:
             scanner-state-
 
       - name: Run hourly scan
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 * * * *'
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 * * * *'
         run: python main.py --once --timeframe 1h
 
       - name: Run daily scan
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '2 0 * * *'
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 0 * * *'
         run: python main.py --once --timeframe 1d
 
       - name: Save hourly scanner state
-        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '2 * * * *')
+        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 * * * *')
         uses: actions/cache/save@v4
         with:
           path: |
@@ -90,7 +90,7 @@ jobs:
           key: scanner-1h-state-${{ github.run_id }}
 
       - name: Save daily scanner state
-        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '2 0 * * *')
+        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 0 * * *')
         uses: actions/cache/save@v4
         with:
           path: |

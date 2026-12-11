@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
 from indicators import Indicators, calculate_indicators, matching_setups
-from main import ISTFormatter, parse_args
+from main import ISTFormatter, _next_scan_at, parse_args
 from scanner import (
     AlertStore,
     BinanceUsdMFuturesClient,
@@ -880,6 +880,15 @@ class EnvironmentFileTests(unittest.TestCase):
 
 
 class ScannerCreationTests(unittest.TestCase):
+    def test_cli_defaults_to_hourly_and_daily_timeframes(self) -> None:
+        with patch("sys.argv", ["main.py"]):
+            self.assertEqual(parse_args().timeframe, "all")
+
+    def test_next_scan_is_at_candle_close(self) -> None:
+        self.assertEqual(_next_scan_at("1h", 3600), 3600)
+        self.assertEqual(_next_scan_at("1h", 3660), 7200)
+        self.assertEqual(_next_scan_at("1d", 86400), 86400)
+
     def test_15m_scanning_is_disabled_and_default_is_hourly_and_daily(self) -> None:
         with (
             patch("scanner.load_environment_file"),
