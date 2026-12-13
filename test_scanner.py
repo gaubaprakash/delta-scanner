@@ -29,6 +29,7 @@ from scanner import (
     _google_sheet_symbol_config,
     _macd_histogram,
     _matching_macd_setups,
+    _matching_rsi_setups,
     _rsi,
     create_scanner,
     load_environment_file,
@@ -912,7 +913,7 @@ class ScannerTests(unittest.TestCase):
             self.assertIn("Delta Exchange 15m THINUSD skipped", captured.output[0])
             store.close()
 
-    def test_scanner_sends_and_deduplicates_bearish_alert(self) -> None:
+    def test_scanner_sends_and_deduplicates_rsi_alert_without_macd_reversal(self) -> None:
         product = Product("TESTUSD", "perpetual")
         candles = [
             MarketCandle(index * 900, 100, 100, 100, 100, 1)
@@ -948,7 +949,7 @@ class ScannerTests(unittest.TestCase):
             exchange="Delta Exchange",
             timeframe="15m",
         )
-        histogram = [None] * 45 + [0.1, 0.25, 0.5, 1.0, 0.75]
+        histogram = [None] * 45 + [0.1, 0.25, 0.5, 0.5, 0.5]
         with patch("scanner._macd_histogram", return_value=histogram), patch(
             "scanner._rsi",
             return_value=75,
@@ -957,43 +958,45 @@ class ScannerTests(unittest.TestCase):
             second = scanner.scan()
 
         self.assertEqual(len(first), 1)
-        self.assertEqual(first[0].setup, "macd_bearish")
+        self.assertEqual(first[0].setup, "rsi_sell")
         self.assertEqual(second, [])
         telegram.send.assert_called_once()
-        self.assertIn("MACD histogram BEARISH", telegram.send.call_args.args[0])
+        self.assertIn("RSI Sell Signal", telegram.send.call_args.args[0])
+        self.assertIn("RSI(14): 75.00", telegram.send.call_args.args[0])
 
 
 class MacdAlertTests(unittest.TestCase):
     def test_bearish_histogram_reversal_uses_latest_three_values(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([0.1, 0.25, 0.5, 1.0, 0.75], 71),
+            _matching_macd_setups([0.1, 0.25, 0.5, 1.0, 0.75]),
             {"macd_bullish": False, "macd_bearish": True},
         )
 
     def test_bullish_histogram_reversal_uses_latest_three_values(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([1.0, 0.75, 0.5, 0.0, 0.25], 29),
+            _matching_macd_setups([1.0, 0.75, 0.5, 0.0, 0.25]),
             {"macd_bullish": True, "macd_bearish": False},
         )
 
     def test_three_values_are_sufficient_for_a_reversal(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([0.5, 0.0, 0.25], 29),
+            _matching_macd_setups([0.5, 0.0, 0.25]),
             {"macd_bullish": True, "macd_bearish": False},
         )
         self.assertEqual(
-            _matching_macd_setups([0.5, 1.0, 0.75], 71),
+            _matching_macd_setups([0.5, 1.0, 0.75]),
             {"macd_bullish": False, "macd_bearish": True},
         )
 
-    def test_rsi_filters_are_strict_and_direction_specific(self) -> None:
-        bearish_histogram = [0.5, 1.0, 0.75]
-        bullish_histogram = [0.5, 0.0, 0.25]
-
-        self.assertFalse(_matching_macd_setups(bearish_histogram, 70)["macd_bearish"])
-        self.assertFalse(_matching_macd_setups(bullish_histogram, 30)["macd_bullish"])
-        self.assertFalse(_matching_macd_setups(bearish_histogram, 29)["macd_bearish"])
-        self.assertFalse(_matching_macd_setups(bullish_histogram, 71)["macd_bullish"])
+    def test_rsi_does_not_filter_macd_reversals(self) -> None:
+        self.assertEqual(
+            _matching_macd_setups([0.5, 0.0, 0.25]),
+            {"macd_bullish": True, "macd_bearish": False},
+        )
+        self.assertEqual(
+            _matching_macd_setups([0.5, 1.0, 0.75]),
+            {"macd_bullish": False, "macd_bearish": True},
+        )
 
     def test_rsi_uses_wilder_smoothing_and_handles_flat_prices(self) -> None:
         self.assertEqual(_rsi([100.0] * 60), 50)
@@ -1002,11 +1005,11 @@ class MacdAlertTests(unittest.TestCase):
 
     def test_equal_or_insufficient_histogram_values_do_not_signal(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([0.5, 1.0, 1.0], 71),
+            _matching_macd_setups([0.5, 1.0, 1.0]),
             {"macd_bullish": False, "macd_bearish": False},
         )
         self.assertEqual(
-            _matching_macd_setups([0.0, 1.0, 0.5, 0.25], 71),
+            _matching_macd_setups([0.0, 1.0, 0.5, 0.25]),
             {"macd_bullish": False, "macd_bearish": False},
         )
 
@@ -1022,7 +1025,7 @@ class MacdAlertTests(unittest.TestCase):
                 "macd_bullish",
                 0,
                 0.125,
-                29,
+                42.37,
                 "Delta Exchange",
                 "15m",
             )
@@ -1030,7 +1033,58 @@ class MacdAlertTests(unittest.TestCase):
         self.assertIn("15-minute MACD histogram signals", message)
         self.assertIn("MACD histogram BULLISH", message)
         self.assertIn("Histogram: 0.125", message)
-        self.assertIn("RSI(14): 29.00", message)
+        self.assertIn("RSI(14): 42.37", message)
+
+
+class RsiAlertTests(unittest.TestCase):
+    def test_rsi_thresholds_are_strict_and_direction_specific(self) -> None:
+        self.assertEqual(
+            _matching_rsi_setups(70),
+            {"rsi_sell": False, "rsi_buy": False},
+        )
+        self.assertEqual(
+            _matching_rsi_setups(70.01),
+            {"rsi_sell": True, "rsi_buy": False},
+        )
+        self.assertEqual(
+            _matching_rsi_setups(30),
+            {"rsi_sell": False, "rsi_buy": False},
+        )
+        self.assertEqual(
+            _matching_rsi_setups(29.99),
+            {"rsi_sell": False, "rsi_buy": True},
+        )
+
+    def test_rsi_alerts_are_grouped_as_buy_and_sell_messages(self) -> None:
+        messages = _format_messages([
+            Signal(
+                Product("SELLUSD", "perpetual"),
+                "rsi_sell",
+                0,
+                0.0,
+                72.5,
+                "Delta Exchange",
+                "15m",
+            ),
+            Signal(
+                Product("BUYUSD", "perpetual"),
+                "rsi_buy",
+                0,
+                0.0,
+                27.5,
+                "Delta Exchange",
+                "15m",
+            ),
+        ])
+        sell_message = next(message for message, _ in messages if "Sell Signal" in message)
+        buy_message = next(message for message, _ in messages if "Buy Signal" in message)
+
+        self.assertIn("15-minute RSI Sell Signal", sell_message)
+        self.assertIn("SELLUSD: Sell Signal", sell_message)
+        self.assertIn("RSI(14): 72.50", sell_message)
+        self.assertIn("15-minute RSI Buy Signal", buy_message)
+        self.assertIn("BUYUSD: Buy Signal", buy_message)
+        self.assertIn("RSI(14): 27.50", buy_message)
 
 
 if __name__ == "__main__":

@@ -214,7 +214,6 @@ def _rsi(closes: list[float]) -> float:
 
 def _matching_macd_setups(
     histogram: list[float | None],
-    rsi: float,
 ) -> dict[str, bool]:
     recent = histogram[-3:]
     if len(recent) < 3 or any(value is None for value in recent):
@@ -224,13 +223,18 @@ def _matching_macd_setups(
         "macd_bullish": (
             current > previous
             and previous < two_back
-            and rsi < 30
         ),
         "macd_bearish": (
             current < previous
             and previous > two_back
-            and rsi > 70
         ),
+    }
+
+
+def _matching_rsi_setups(rsi: float) -> dict[str, bool]:
+    return {
+        "rsi_sell": rsi > 70,
+        "rsi_buy": rsi < 30,
     }
 
 
@@ -971,42 +975,81 @@ def _format_messages(
             )
             if not matching:
                 continue
-            header = (
-                f"DS | {exchange} | {TIMEFRAME_LABELS[timeframe]} "
-                "MACD histogram signals"
-            )
-            current = header
-            batch: list[Signal] = []
-            for signal in matching:
-                direction = (
-                    "BULLISH"
-                    if signal.setup == "macd_bullish"
-                    else "BEARISH"
+            macd_signals = [
+                signal for signal in matching
+                if signal.setup.startswith("macd_")
+            ]
+            if macd_signals:
+                header = (
+                    f"DS | {exchange} | {TIMEFRAME_LABELS[timeframe]} "
+                    "MACD histogram signals"
                 )
-                candle_at = datetime.fromtimestamp(
-                    signal.candle_time + TIMEFRAME_SECONDS[timeframe],
-                    IST_TIMEZONE,
-                ).strftime("%Y-%m-%d %H:%M IST")
-                entry = (
-                    f"{signal.product.symbol}: MACD histogram {direction}\n"
-                    f"Histogram: {signal.histogram:.8g}\n"
-                    f"RSI(14): {signal.rsi:.2f}\n"
-                    f"Candle close: {candle_at}"
-                )
-                if len(current) + len(entry) + 2 > 3500 and batch:
+                current = header
+                batch: list[Signal] = []
+                for signal in macd_signals:
+                    direction = (
+                        "BULLISH"
+                        if signal.setup == "macd_bullish"
+                        else "BEARISH"
+                    )
+                    candle_at = datetime.fromtimestamp(
+                        signal.candle_time + TIMEFRAME_SECONDS[timeframe],
+                        IST_TIMEZONE,
+                    ).strftime("%Y-%m-%d %H:%M IST")
+                    entry = (
+                        f"{signal.product.symbol}: MACD histogram {direction}\n"
+                        f"Histogram: {signal.histogram:.8g}\n"
+                        f"RSI(14): {signal.rsi:.2f}\n"
+                        f"Candle close: {candle_at}"
+                    )
+                    if len(current) + len(entry) + 2 > 3500 and batch:
+                        messages.append((current, batch))
+                        current = header
+                        batch = []
+                    current += f"\n\n{entry}"
+                    batch.append(signal)
+                if batch:
                     messages.append((current, batch))
-                    current = header
-                    batch = []
-                current += f"\n\n{entry}"
-                batch.append(signal)
-            if batch:
-                messages.append((current, batch))
+
+            for setup, direction in (
+                ("rsi_sell", "Sell Signal"),
+                ("rsi_buy", "Buy Signal"),
+            ):
+                rsi_signals = [
+                    signal for signal in matching if signal.setup == setup
+                ]
+                if not rsi_signals:
+                    continue
+                header = (
+                    f"DS | {exchange} | {TIMEFRAME_LABELS[timeframe]} RSI "
+                    f"{direction}"
+                )
+                current = header
+                batch = []
+                for signal in rsi_signals:
+                    candle_at = datetime.fromtimestamp(
+                        signal.candle_time + TIMEFRAME_SECONDS[timeframe],
+                        IST_TIMEZONE,
+                    ).strftime("%Y-%m-%d %H:%M IST")
+                    entry = (
+                        f"{signal.product.symbol}: {direction}\n"
+                        f"RSI(14): {signal.rsi:.2f}\n"
+                        f"Candle close: {candle_at}"
+                    )
+                    if len(current) + len(entry) + 2 > 3500 and batch:
+                        messages.append((current, batch))
+                        current = header
+                        batch = []
+                    current += f"\n\n{entry}"
+                    batch.append(signal)
+                if batch:
+                    messages.append((current, batch))
     return messages
 
 
 def _no_match_reason(scans: list[ProductScan]) -> str:
     return (
-        f"No MACD histogram reversal with its RSI filter among "
+        f"No MACD histogram reversal or RSI threshold signal among "
         f"{len(scans)} completed symbols."
     )
 
@@ -1063,7 +1106,10 @@ class Scanner:
             candle_time=candles[-1].timestamp,
             histogram=tuple(float(value) for value in latest),
             rsi=rsi,
-            matches=_matching_macd_setups(histogram, rsi),
+            matches={
+                **_matching_macd_setups(histogram),
+                **_matching_rsi_setups(rsi),
+            },
         )
 
     def scan(self, defer_notifications: bool = False) -> list[Signal]:
@@ -1153,7 +1199,7 @@ class Scanner:
 
         if not new_signals:
             LOGGER.info(
-                "%s %s scan complete: %d contracts checked, no new MACD signals",
+                "%s %s scan complete: %d contracts checked, no new signals",
                 self.exchange,
                 self.timeframe,
                 len(scans),
@@ -1164,7 +1210,7 @@ class Scanner:
         if self.dry_run:
             print("\n\n".join(message for message, _ in _format_messages(new_signals)))
             LOGGER.info(
-                "Dry run: %d new MACD signals; no alerts or state changes",
+                "Dry run: %d new signals; no alerts or state changes",
                 len(new_signals),
             )
             return new_signals
@@ -1177,7 +1223,7 @@ class Scanner:
             for signal in batch:
                 self.store.set_active(signal.product.symbol, signal.setup)
         LOGGER.info(
-            "%s %s scan complete: %d contracts checked, sent %d MACD signals",
+            "%s %s scan complete: %d contracts checked, sent %d signals",
             self.exchange,
             self.timeframe,
             len(scans),
@@ -1240,7 +1286,7 @@ class MultiExchangeScanner:
             if selected_scanners[0].dry_run:
                 print("\n\n".join(message for message, _ in messages))
                 LOGGER.info(
-                    "Dry run: %d new MACD signals; no alerts or state changes",
+                    "Dry run: %d new signals; no alerts or state changes",
                     len(new_signals),
                 )
             else:
@@ -1263,7 +1309,7 @@ class MultiExchangeScanner:
                             signal.setup,
                         )
                 LOGGER.info(
-                    "Combined scan complete: sent %d MACD signals in %d messages",
+                    "Combined scan complete: sent %d signals in %d messages",
                     len(new_signals),
                     len(messages),
                 )
