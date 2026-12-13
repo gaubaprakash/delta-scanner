@@ -964,21 +964,31 @@ class ScannerTests(unittest.TestCase):
 
 
 class MacdAlertTests(unittest.TestCase):
-    def test_bearish_histogram_reversal_matches_exact_comparison_pattern(self) -> None:
+    def test_bearish_histogram_reversal_uses_latest_three_values(self) -> None:
         self.assertEqual(
             _matching_macd_setups([0.1, 0.25, 0.5, 1.0, 0.75], 71),
             {"macd_bullish": False, "macd_bearish": True},
         )
 
-    def test_bullish_histogram_reversal_matches_exact_comparison_pattern(self) -> None:
+    def test_bullish_histogram_reversal_uses_latest_three_values(self) -> None:
         self.assertEqual(
             _matching_macd_setups([1.0, 0.75, 0.5, 0.0, 0.25], 29),
             {"macd_bullish": True, "macd_bearish": False},
         )
 
+    def test_three_values_are_sufficient_for_a_reversal(self) -> None:
+        self.assertEqual(
+            _matching_macd_setups([0.5, 0.0, 0.25], 29),
+            {"macd_bullish": True, "macd_bearish": False},
+        )
+        self.assertEqual(
+            _matching_macd_setups([0.5, 1.0, 0.75], 71),
+            {"macd_bullish": False, "macd_bearish": True},
+        )
+
     def test_rsi_filters_are_strict_and_direction_specific(self) -> None:
-        bearish_histogram = [0.1, 0.25, 0.5, 1.0, 0.75]
-        bullish_histogram = [1.0, 0.75, 0.5, 0.0, 0.25]
+        bearish_histogram = [0.5, 1.0, 0.75]
+        bullish_histogram = [0.5, 0.0, 0.25]
 
         self.assertFalse(_matching_macd_setups(bearish_histogram, 70)["macd_bearish"])
         self.assertFalse(_matching_macd_setups(bullish_histogram, 30)["macd_bullish"])
@@ -992,7 +1002,7 @@ class MacdAlertTests(unittest.TestCase):
 
     def test_equal_or_insufficient_histogram_values_do_not_signal(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([0.1, 0.25, 0.5, 1.0, 1.0], 71),
+            _matching_macd_setups([0.5, 1.0, 1.0], 71),
             {"macd_bullish": False, "macd_bearish": False},
         )
         self.assertEqual(

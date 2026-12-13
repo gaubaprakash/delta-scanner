@@ -216,25 +216,19 @@ def _matching_macd_setups(
     histogram: list[float | None],
     rsi: float,
 ) -> dict[str, bool]:
-    recent = histogram[-5:]
-    if len(recent) < 5 or any(value is None for value in recent):
+    recent = histogram[-3:]
+    if len(recent) < 3 or any(value is None for value in recent):
         return {"macd_bullish": False, "macd_bearish": False}
-    current, previous, two_back, three_back, four_back = (
-        float(value) for value in reversed(recent)
-    )
+    current, previous, two_back = (float(value) for value in reversed(recent))
     return {
         "macd_bullish": (
             current > previous
             and previous < two_back
-            and two_back < three_back
-            and three_back < four_back
             and rsi < 30
         ),
         "macd_bearish": (
             current < previous
             and previous > two_back
-            and two_back > three_back
-            and three_back > four_back
             and rsi > 70
         ),
     }
