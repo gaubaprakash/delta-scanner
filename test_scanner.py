@@ -947,7 +947,7 @@ class ScannerTests(unittest.TestCase):
             exchange="Delta Exchange",
             timeframe="15m",
         )
-        histogram = [None] * 45 + [0.0, 1.0, 0.5, 0.25, 0.1]
+        histogram = [None] * 45 + [0.1, 0.25, 0.5, 1.0, 0.75]
         with patch("scanner._macd_histogram", return_value=histogram):
             first = scanner.scan()
             second = scanner.scan()
@@ -962,19 +962,19 @@ class ScannerTests(unittest.TestCase):
 class MacdAlertTests(unittest.TestCase):
     def test_bearish_histogram_reversal_matches_exact_comparison_pattern(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([0.0, 1.0, 0.5, 0.25, 0.1]),
+            _matching_macd_setups([0.1, 0.25, 0.5, 1.0, 0.75]),
             {"macd_bullish": False, "macd_bearish": True},
         )
 
     def test_bullish_histogram_reversal_matches_exact_comparison_pattern(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([1.0, 0.0, 0.5, 0.75, 0.9]),
+            _matching_macd_setups([1.0, 0.75, 0.5, 0.0, 0.25]),
             {"macd_bullish": True, "macd_bearish": False},
         )
 
     def test_equal_or_insufficient_histogram_values_do_not_signal(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([1.0, 1.0, 0.5, 0.25, 0.1]),
+            _matching_macd_setups([0.1, 0.25, 0.5, 1.0, 1.0]),
             {"macd_bullish": False, "macd_bearish": False},
         )
         self.assertEqual(

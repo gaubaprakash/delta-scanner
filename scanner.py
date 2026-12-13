@@ -190,7 +190,7 @@ def _matching_macd_setups(
     if len(recent) < 5 or any(value is None for value in recent):
         return {"macd_bullish": False, "macd_bearish": False}
     current, previous, two_back, three_back, four_back = (
-        float(value) for value in recent
+        float(value) for value in reversed(recent)
     )
     return {
         "macd_bullish": (
