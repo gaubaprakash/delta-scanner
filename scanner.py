@@ -9,7 +9,7 @@ import os
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -17,15 +17,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from indicators import Indicators, calculate_indicators, matching_setups
-from strategy import MarketCandle, TradePlan, evaluate_strategy
-
-
 LOGGER = logging.getLogger("bingx_scanner")
 INTERVAL_SECONDS = 15 * 60
 CANDLE_COUNT = 120
 CANDLE_REQUEST_COUNT = CANDLE_COUNT + 1
 MIN_CANDLES = 50
+MACD_FAST_PERIOD = 12
+MACD_SLOW_PERIOD = 26
+MACD_SIGNAL_PERIOD = 9
 DEFAULT_BINGX_READER_PROXY_URL = "https://r.jina.ai/http://open-api.bingx.com"
 IST_TIMEZONE = timezone(timedelta(hours=5, minutes=30), name="IST")
 TIMEFRAME_SECONDS = {
@@ -34,7 +33,7 @@ TIMEFRAME_SECONDS = {
     "1d": 24 * 60 * 60,
 }
 TIMEFRAME_LABELS = {"15m": "15-minute", "1h": "1-hour", "1d": "daily"}
-ACTIVE_TIMEFRAMES = ("1h", "1d")
+ACTIVE_TIMEFRAMES = ("15m", "1h", "1d")
 TIMEFRAME_SYMBOL_ENV = {
     ("delta", "15m"): "DELTA_15M_SYMBOLS",
     ("delta", "1h"): "DELTA_1H_SYMBOLS",
@@ -144,20 +143,69 @@ def _google_sheet_symbol_config() -> dict[str, set[str]]:
     return config
 
 
-STRATEGY_SETUPS = (
-    "ma_st_vwap_pullback_long",
-    "ma_st_vwap_pullback_short",
-    "ma_st_vwap_breakout_long",
-    "ma_st_vwap_breakout_short",
-)
-SETUP_LABELS = {
-    "overbought_bullish": "RSI > 70 and bullish MACD",
-    "oversold_bearish": "RSI < 30 and bearish MACD",
-    "ma_st_vwap_pullback_long": "MA/ST/VWAP pullback LONG",
-    "ma_st_vwap_pullback_short": "MA/ST/VWAP pullback SHORT",
-    "ma_st_vwap_breakout_long": "MA/ST/VWAP breakout LONG",
-    "ma_st_vwap_breakout_short": "MA/ST/VWAP breakout SHORT",
-}
+def _ema(values: list[float], period: int) -> list[float | None]:
+    result: list[float | None] = [None] * len(values)
+    if len(values) < period:
+        return result
+
+    current = sum(values[:period]) / period
+    result[period - 1] = current
+    multiplier = 2 / (period + 1)
+    for index in range(period, len(values)):
+        current += (values[index] - current) * multiplier
+        result[index] = current
+    return result
+
+
+def _macd_histogram(closes: list[float]) -> list[float | None]:
+    fast = _ema(closes, MACD_FAST_PERIOD)
+    slow = _ema(closes, MACD_SLOW_PERIOD)
+    macd_values = [
+        fast_value - slow_value
+        if fast_value is not None and slow_value is not None
+        else None
+        for fast_value, slow_value in zip(fast, slow)
+    ]
+    first_valid = next(
+        (index for index, value in enumerate(macd_values) if value is not None),
+        len(macd_values),
+    )
+    signal_values = _ema(
+        [value for value in macd_values if value is not None],
+        MACD_SIGNAL_PERIOD,
+    )
+    histogram: list[float | None] = [None] * len(closes)
+    for offset, signal in enumerate(signal_values):
+        index = first_valid + offset
+        macd = macd_values[index]
+        if macd is not None and signal is not None:
+            histogram[index] = macd - signal
+    return histogram
+
+
+def _matching_macd_setups(
+    histogram: list[float | None],
+) -> dict[str, bool]:
+    recent = histogram[-5:]
+    if len(recent) < 5 or any(value is None for value in recent):
+        return {"macd_bullish": False, "macd_bearish": False}
+    current, previous, two_back, three_back, four_back = (
+        float(value) for value in recent
+    )
+    return {
+        "macd_bullish": (
+            current > previous
+            and previous < two_back
+            and two_back < three_back
+            and three_back < four_back
+        ),
+        "macd_bearish": (
+            current < previous
+            and previous > two_back
+            and two_back > three_back
+            and three_back > four_back
+        ),
+    }
 
 
 def _configured_symbols(
@@ -228,12 +276,21 @@ class Product:
 
 
 @dataclass(frozen=True)
+class MarketCandle:
+    timestamp: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+
+@dataclass(frozen=True)
 class ProductScan:
     product: Product
     candle_time: int
-    indicators: Indicators
+    histogram: tuple[float, ...]
     matches: dict[str, bool]
-    plans: dict[str, TradePlan] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -241,10 +298,9 @@ class Signal:
     product: Product
     setup: str
     candle_time: int
-    indicators: Indicators
-    exchange: str = "Delta Exchange"
-    timeframe: str = "15m"
-    plan: TradePlan | None = None
+    histogram: float
+    exchange: str
+    timeframe: str
 
 
 def _market_candle(
@@ -852,15 +908,15 @@ class AlertStore:
                 (symbol, setup),
             )
 
-    def set_active(self, signals: list[Signal]) -> None:
+    def set_active(self, symbol: str, setup: str) -> None:
         with self.connection:
-            self.connection.executemany(
+            self.connection.execute(
                 """
                 INSERT INTO active_alerts (symbol, setup, active)
                 VALUES (?, ?, 1)
                 ON CONFLICT(symbol, setup) DO UPDATE SET active = 1
                 """,
-                [(signal.product.symbol, signal.setup) for signal in signals],
+                (symbol, setup),
             )
 
     def close(self) -> None:
@@ -872,8 +928,12 @@ def _format_messages(
 ) -> list[tuple[str, list[Signal]]]:
     messages: list[tuple[str, list[Signal]]] = []
     for timeframe in ("15m", "1h", "1d"):
-        for exchange in ("Delta Exchange", "BingX", "Binance USD-M Futures"):
-            matching_signals = sorted(
+        for exchange in (
+            "Delta Exchange",
+            "BingX",
+            "Binance USD-M Futures",
+        ):
+            matching = sorted(
                 (
                     signal
                     for signal in signals
@@ -881,111 +941,42 @@ def _format_messages(
                 ),
                 key=lambda signal: signal.product.symbol,
             )
-            if not matching_signals:
+            if not matching:
                 continue
-
             header = (
                 f"DS | {exchange} | {TIMEFRAME_LABELS[timeframe]} "
-                "signals (completed candle)"
+                "MACD histogram signals"
             )
-            current_batch: list[Signal] = []
             current = header
-            for signal in matching_signals:
+            batch: list[Signal] = []
+            for signal in matching:
+                direction = (
+                    "BULLISH"
+                    if signal.setup == "macd_bullish"
+                    else "BEARISH"
+                )
                 candle_at = datetime.fromtimestamp(
-                    signal.candle_time + TIMEFRAME_SECONDS[signal.timeframe],
+                    signal.candle_time + TIMEFRAME_SECONDS[timeframe],
                     IST_TIMEZONE,
                 ).strftime("%Y-%m-%d %H:%M IST")
-                rsi = signal.plan.rsi if signal.plan else signal.indicators.rsi
-                macd = signal.plan.macd if signal.plan else signal.indicators.macd
-                macd_signal = (
-                    signal.plan.macd_signal
-                    if signal.plan
-                    else signal.indicators.macd_signal
-                )
-                ema50 = signal.plan.ema50 if signal.plan else signal.indicators.ema50
                 entry = (
-                    f"{signal.product.symbol}: {SETUP_LABELS[signal.setup]}\n"
-                    f"RSI {rsi:.2f} | MACD {macd:.6g} | "
-                    f"signal {macd_signal:.6g}\n"
-                    f"Close {signal.indicators.close:.6g} | "
-                    f"EMA50 {ema50:.6g}\n"
+                    f"{signal.product.symbol}: MACD histogram {direction}\n"
+                    f"Histogram: {signal.histogram:.8g}\n"
                     f"Candle close: {candle_at}"
                 )
-                if signal.plan is not None:
-                    plan = signal.plan
-                    exit_condition = (
-                        "RSI > 75 and EMA9 crosses below EMA26"
-                        if plan.side == "LONG"
-                        else "RSI < 25 and EMA9 crosses above EMA26"
-                    )
-                    entry += (
-                        f"\nEMA9 {plan.ema9:.6g} | EMA26 {plan.ema26:.6g} | "
-                        f"ST10 {plan.supertrend10:.6g} | "
-                        f"ST20 {plan.supertrend20:.6g}\n"
-                        f"UTC Session VWAP {plan.session_vwap:.6g} | "
-                        f"PVT {plan.pvt:.6g} vs EMA10 {plan.pvt_ema10:.6g}\n"
-                        f"Entry {plan.entry:.6g} | SL {plan.stop_loss:.6g} "
-                        f"({plan.risk_per_unit:.6g} risk/unit) | "
-                        f"TP1 {plan.take_profit_1:.6g}\n"
-                        f"Plan: TP1 is 50%; then move SL to breakeven plus fees "
-                        f"and trail the rest on ST10 candle closes. Exit early if "
-                        f"{exit_condition}."
-                    )
-                if len(current) + 2 + len(entry) > 3500 and current != header:
-                    messages.append((current, current_batch))
-                    current_batch = []
+                if len(current) + len(entry) + 2 > 3500 and batch:
+                    messages.append((current, batch))
                     current = header
+                    batch = []
                 current += f"\n\n{entry}"
-                current_batch.append(signal)
-            if current != header:
-                messages.append((current, current_batch))
+                batch.append(signal)
+            if batch:
+                messages.append((current, batch))
     return messages
 
 
 def _no_match_reason(scans: list[ProductScan]) -> str:
-    symbol_reasons: list[str] = []
-    for result in sorted(scans, key=lambda scan: scan.product.symbol):
-        indicators = result.indicators
-        bullish_failures: list[str] = []
-        if not indicators.rsi > 70:
-            bullish_failures.append(f"RSI {indicators.rsi:.4g} is not > 70")
-        if not indicators.macd > indicators.macd_signal:
-            bullish_failures.append(
-                f"MACD {indicators.macd:.6g} is not > signal "
-                f"{indicators.macd_signal:.6g}"
-            )
-        if not indicators.close > indicators.ema50:
-            bullish_failures.append(
-                f"Close {indicators.close:.6g} is not > EMA50 "
-                f"{indicators.ema50:.6g}"
-            )
-
-        bearish_failures: list[str] = []
-        if not indicators.rsi < 30:
-            bearish_failures.append(f"RSI {indicators.rsi:.4g} is not < 30")
-        if not indicators.macd < indicators.macd_signal:
-            bearish_failures.append(
-                f"MACD {indicators.macd:.6g} is not < signal "
-                f"{indicators.macd_signal:.6g}"
-            )
-        if not indicators.close < indicators.ema50:
-            bearish_failures.append(
-                f"Close {indicators.close:.6g} is not < EMA50 "
-                f"{indicators.ema50:.6g}"
-            )
-
-        symbol_reasons.append(
-            f"{result.product.symbol}: bullish blocked by "
-            f"{', '.join(bullish_failures)}; bearish blocked by "
-            f"{', '.join(bearish_failures)}"
-        )
-
-    count = len(scans)
-    noun = "symbol" if count == 1 else "symbols"
-    return (
-        f"Checked {count} completed {noun}; none met the existing RSI/MACD setup "
-        "or any MA/ST/VWAP setup. " + " | ".join(symbol_reasons)
-    )
+    return f"No MACD histogram reversal pattern among {len(scans)} completed symbols."
 
 
 class Scanner:
@@ -1023,23 +1014,21 @@ class Scanner:
             )
             return None
 
-        closes = [candle.close for candle in candles]
-        indicators = calculate_indicators(closes)
-        try:
-            strategy = evaluate_strategy(candles)
-        except ValueError as exc:
-            raise MarketDataApiError(
-                f"{self.exchange} {self.timeframe} strategy calculation failed "
-                f"for {product.symbol}: {exc}"
-            ) from exc
-        matches = matching_setups(indicators)
-        matches.update({setup: setup in strategy.matches for setup in STRATEGY_SETUPS})
+        histogram = _macd_histogram([candle.close for candle in candles])
+        latest = histogram[-5:]
+        if len(latest) < 5 or any(value is None for value in latest):
+            LOGGER.warning(
+                "%s %s %s skipped: insufficient completed candles for MACD histogram",
+                self.exchange,
+                self.timeframe,
+                product.symbol,
+            )
+            return None
         return ProductScan(
             product=product,
             candle_time=candles[-1].timestamp,
-            indicators=indicators,
-            matches=matches,
-            plans=strategy.matches,
+            histogram=tuple(float(value) for value in latest),
+            matches=_matching_macd_setups(histogram),
         )
 
     def scan(self, defer_notifications: bool = False) -> list[Signal]:
@@ -1101,9 +1090,9 @@ class Scanner:
             )
 
         self.last_scan_matched = any(
-            matches
+            matched
             for result in scans
-            for matches in result.matches.values()
+            for matched in result.matches.values()
         )
         self.last_scan_complete = failures == 0 and skipped == 0
         if self.last_scan_complete and not self.last_scan_matched:
@@ -1111,8 +1100,8 @@ class Scanner:
 
         new_signals: list[Signal] = []
         for result in scans:
-            for setup, matches in result.matches.items():
-                if not matches:
+            for setup, matched in result.matches.items():
+                if not matched:
                     self.store.set_inactive(result.product.symbol, setup)
                 elif not self.store.is_active(result.product.symbol, setup):
                     new_signals.append(
@@ -1120,28 +1109,28 @@ class Scanner:
                             product=result.product,
                             setup=setup,
                             candle_time=result.candle_time,
-                            indicators=result.indicators,
+                            histogram=result.histogram[-1],
                             exchange=self.exchange,
                             timeframe=self.timeframe,
-                            plan=result.plans.get(setup),
                         )
                     )
 
         if not new_signals:
-            if not defer_notifications:
-                LOGGER.info(
-                    "%s %s scan complete: %d contracts checked, no new signals",
-                    self.exchange,
-                    self.timeframe,
-                    len(scans),
-                )
+            LOGGER.info(
+                "%s %s scan complete: %d contracts checked, no new MACD signals",
+                self.exchange,
+                self.timeframe,
+                len(scans),
+            )
             return []
-
         if defer_notifications:
             return new_signals
         if self.dry_run:
             print("\n\n".join(message for message, _ in _format_messages(new_signals)))
-            LOGGER.info("Dry run: %d new signals; no alerts or state changes", len(new_signals))
+            LOGGER.info(
+                "Dry run: %d new MACD signals; no alerts or state changes",
+                len(new_signals),
+            )
             return new_signals
         if self.telegram is None:
             raise TelegramError("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to send alerts")
@@ -1149,14 +1138,14 @@ class Scanner:
         messages = _format_messages(new_signals)
         for message, batch in messages:
             self.telegram.send(message)
-            self.store.set_active(batch)
+            for signal in batch:
+                self.store.set_active(signal.product.symbol, signal.setup)
         LOGGER.info(
-            "%s %s scan complete: %d contracts checked, sent %d new signals in %d messages",
+            "%s %s scan complete: %d contracts checked, sent %d MACD signals",
             self.exchange,
             self.timeframe,
             len(scans),
             len(new_signals),
-            len(messages),
         )
         return new_signals
 
@@ -1210,50 +1199,42 @@ class MultiExchangeScanner:
             if not scanner.last_scan_complete
         )
         self.last_incomplete_pairs = set(self.pending_pairs)
-
         if new_signals:
-            self._send_signals(new_signals, selected_scanners)
+            messages = _format_messages(new_signals)
+            if selected_scanners[0].dry_run:
+                print("\n\n".join(message for message, _ in messages))
+                LOGGER.info(
+                    "Dry run: %d new MACD signals; no alerts or state changes",
+                    len(new_signals),
+                )
+            else:
+                telegram = selected_scanners[0].telegram
+                if telegram is None:
+                    raise TelegramError(
+                        "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to send alerts"
+                    )
+                for message, batch in messages:
+                    telegram.send(message)
+                    for signal in batch:
+                        matching_scanner = next(
+                            scanner
+                            for scanner in selected_scanners
+                            if scanner.exchange == signal.exchange
+                            and scanner.timeframe == signal.timeframe
+                        )
+                        matching_scanner.store.set_active(
+                            signal.product.symbol,
+                            signal.setup,
+                        )
+                LOGGER.info(
+                    "Combined scan complete: sent %d MACD signals in %d messages",
+                    len(new_signals),
+                    len(messages),
+                )
         if failures:
             raise ExchangeScanError(
                 "One or more exchange scans failed: " + "; ".join(failures)
             )
-
-    def _send_signals(
-        self,
-        signals: list[Signal],
-        scanners: list[Scanner],
-    ) -> None:
-        messages = _format_messages(signals)
-        dry_run = scanners[0].dry_run
-        if dry_run:
-            print("\n\n".join(message for message, _ in messages))
-            LOGGER.info(
-                "Dry run: %d new signals; no alerts or state changes",
-                len(signals),
-            )
-            return
-
-        telegram = scanners[0].telegram
-        if telegram is None:
-            raise TelegramError("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to send alerts")
-
-        for message, batch in messages:
-            telegram.send(message)
-            for scanner in scanners:
-                exchange_batch = [
-                    signal
-                    for signal in batch
-                    if signal.exchange == scanner.exchange
-                    and signal.timeframe == scanner.timeframe
-                ]
-                if exchange_batch:
-                    scanner.store.set_active(exchange_batch)
-        LOGGER.info(
-            "Combined scan complete: sent %d new signals in %d messages",
-            len(signals),
-            len(messages),
-        )
-
 
 class AlertStoreCollection:
     def __init__(self, stores: list[AlertStore]) -> None:
@@ -1290,8 +1271,6 @@ def create_scanner(
     load_environment_file()
     telegram = None if dry_run else telegram_client_from_environment()
     selected_timeframes = timeframes or ACTIVE_TIMEFRAMES
-    if "15m" in selected_timeframes:
-        raise ValueError("15-minute scanning is handled by delta-scanner-15m")
     if any(timeframe not in TIMEFRAME_SECONDS for timeframe in selected_timeframes):
         raise ValueError(f"Unsupported timeframe in {selected_timeframes}")
     delta_base_url = os.environ.get(

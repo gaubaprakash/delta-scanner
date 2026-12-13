@@ -5,6 +5,7 @@ on:
     branches:
       - main
   schedule:
+    - cron: "*/15 * * * *"
     - cron: "0 * * * *"
     - cron: "0 0 * * *"
   workflow_dispatch:
@@ -58,6 +59,19 @@ jobs:
             scanner-1h-state-
             scanner-state-
 
+      - name: Restore 15-minute scanner state
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '*/15 * * * *'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            delta_scanner_state.sqlite3
+            bingx_scanner_state.sqlite3
+            binance_futures_scanner_state.sqlite3
+          key: scanner-15m-state-${{ github.run_id }}
+          restore-keys: |
+            scanner-15m-state-
+            scanner-state-
+
       - name: Restore daily scanner state
         if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 0 * * *'
         uses: actions/cache/restore@v4
@@ -74,6 +88,10 @@ jobs:
       - name: Run hourly scan
         if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 * * * *'
         run: python main.py --once --timeframe 1h
+
+      - name: Run 15-minute scan
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '*/15 * * * *'
+        run: python main.py --once --timeframe 15m
 
       - name: Run daily scan
         if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 0 * * *'
@@ -98,3 +116,13 @@ jobs:
             bingx_scanner_1d_state.sqlite3
             binance_futures_scanner_1d_state.sqlite3
           key: scanner-1d-state-${{ github.run_id }}
+
+      - name: Save 15-minute scanner state
+        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '*/15 * * * *')
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            delta_scanner_state.sqlite3
+            bingx_scanner_state.sqlite3
+            binance_futures_scanner_state.sqlite3
+          key: scanner-15m-state-${{ github.run_id }}
