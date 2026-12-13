@@ -29,6 +29,7 @@ from scanner import (
     _google_sheet_symbol_config,
     _macd_histogram,
     _matching_macd_setups,
+    _rsi,
     create_scanner,
     load_environment_file,
 )
@@ -948,7 +949,10 @@ class ScannerTests(unittest.TestCase):
             timeframe="15m",
         )
         histogram = [None] * 45 + [0.1, 0.25, 0.5, 1.0, 0.75]
-        with patch("scanner._macd_histogram", return_value=histogram):
+        with patch("scanner._macd_histogram", return_value=histogram), patch(
+            "scanner._rsi",
+            return_value=75,
+        ):
             first = scanner.scan()
             second = scanner.scan()
 
@@ -962,23 +966,37 @@ class ScannerTests(unittest.TestCase):
 class MacdAlertTests(unittest.TestCase):
     def test_bearish_histogram_reversal_matches_exact_comparison_pattern(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([0.1, 0.25, 0.5, 1.0, 0.75]),
+            _matching_macd_setups([0.1, 0.25, 0.5, 1.0, 0.75], 71),
             {"macd_bullish": False, "macd_bearish": True},
         )
 
     def test_bullish_histogram_reversal_matches_exact_comparison_pattern(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([1.0, 0.75, 0.5, 0.0, 0.25]),
+            _matching_macd_setups([1.0, 0.75, 0.5, 0.0, 0.25], 29),
             {"macd_bullish": True, "macd_bearish": False},
         )
 
+    def test_rsi_filters_are_strict_and_direction_specific(self) -> None:
+        bearish_histogram = [0.1, 0.25, 0.5, 1.0, 0.75]
+        bullish_histogram = [1.0, 0.75, 0.5, 0.0, 0.25]
+
+        self.assertFalse(_matching_macd_setups(bearish_histogram, 70)["macd_bearish"])
+        self.assertFalse(_matching_macd_setups(bullish_histogram, 30)["macd_bullish"])
+        self.assertFalse(_matching_macd_setups(bearish_histogram, 29)["macd_bearish"])
+        self.assertFalse(_matching_macd_setups(bullish_histogram, 71)["macd_bullish"])
+
+    def test_rsi_uses_wilder_smoothing_and_handles_flat_prices(self) -> None:
+        self.assertEqual(_rsi([100.0] * 60), 50)
+        self.assertEqual(_rsi([float(value) for value in range(1, 61)]), 100)
+        self.assertEqual(_rsi([float(value) for value in range(61, 1, -1)]), 0)
+
     def test_equal_or_insufficient_histogram_values_do_not_signal(self) -> None:
         self.assertEqual(
-            _matching_macd_setups([0.1, 0.25, 0.5, 1.0, 1.0]),
+            _matching_macd_setups([0.1, 0.25, 0.5, 1.0, 1.0], 71),
             {"macd_bullish": False, "macd_bearish": False},
         )
         self.assertEqual(
-            _matching_macd_setups([0.0, 1.0, 0.5, 0.25]),
+            _matching_macd_setups([0.0, 1.0, 0.5, 0.25], 71),
             {"macd_bullish": False, "macd_bearish": False},
         )
 
@@ -994,6 +1012,7 @@ class MacdAlertTests(unittest.TestCase):
                 "macd_bullish",
                 0,
                 0.125,
+                29,
                 "Delta Exchange",
                 "15m",
             )
@@ -1001,6 +1020,7 @@ class MacdAlertTests(unittest.TestCase):
         self.assertIn("15-minute MACD histogram signals", message)
         self.assertIn("MACD histogram BULLISH", message)
         self.assertIn("Histogram: 0.125", message)
+        self.assertIn("RSI(14): 29.00", message)
 
 
 if __name__ == "__main__":

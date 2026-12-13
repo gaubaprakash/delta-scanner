@@ -2,7 +2,7 @@
 
 This standalone Python service scans configured Delta Exchange, BingX, and Binance USD-M Futures perpetual contracts using completed 15-minute, 1-hour, and daily candles.
 
-At each candle close, the scanner calculates the standard MACD(12, 26, 9) histogram and checks its latest five completed values. It sends a bearish alert when `t < t-1 > t-2 > t-3 > t-4`, or a bullish alert when `t > t-1 < t-2 < t-3 < t-4`. Alerts are sent once while that direction's condition remains active; they can alert again after the condition becomes false and later true.
+At each candle close, the scanner calculates the standard MACD(12, 26, 9) histogram and RSI(14) from completed closes. It sends a bearish alert when `t < t-1 > t-2 > t-3 > t-4` and RSI > 70, or a bullish alert when `t > t-1 < t-2 < t-3 < t-4` and RSI < 30. Alerts are sent once while that direction's condition remains active; they can alert again after the condition becomes false and later true.
 
 The scanner uses the exchanges' public market-data endpoints and does not place trades or require an API key:
 

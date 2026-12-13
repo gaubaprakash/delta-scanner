@@ -25,6 +25,7 @@ MIN_CANDLES = 50
 MACD_FAST_PERIOD = 12
 MACD_SLOW_PERIOD = 26
 MACD_SIGNAL_PERIOD = 9
+RSI_PERIOD = 14
 DEFAULT_BINGX_READER_PROXY_URL = "https://r.jina.ai/http://open-api.bingx.com"
 IST_TIMEZONE = timezone(timedelta(hours=5, minutes=30), name="IST")
 TIMEFRAME_SECONDS = {
@@ -183,8 +184,37 @@ def _macd_histogram(closes: list[float]) -> list[float | None]:
     return histogram
 
 
+def _rsi(closes: list[float]) -> float:
+    if len(closes) <= RSI_PERIOD:
+        raise ValueError(f"At least {RSI_PERIOD + 1} closes are required for RSI")
+
+    changes = [
+        current - previous
+        for previous, current in zip(closes, closes[1:])
+    ]
+    average_gain = sum(max(change, 0.0) for change in changes[:RSI_PERIOD]) / RSI_PERIOD
+    average_loss = sum(max(-change, 0.0) for change in changes[:RSI_PERIOD]) / RSI_PERIOD
+    for change in changes[RSI_PERIOD:]:
+        average_gain = (
+            average_gain * (RSI_PERIOD - 1) + max(change, 0.0)
+        ) / RSI_PERIOD
+        average_loss = (
+            average_loss * (RSI_PERIOD - 1) + max(-change, 0.0)
+        ) / RSI_PERIOD
+
+    if average_gain == 0 and average_loss == 0:
+        return 50.0
+    if average_loss == 0:
+        return 100.0
+    if average_gain == 0:
+        return 0.0
+    relative_strength = average_gain / average_loss
+    return 100 - 100 / (1 + relative_strength)
+
+
 def _matching_macd_setups(
     histogram: list[float | None],
+    rsi: float,
 ) -> dict[str, bool]:
     recent = histogram[-5:]
     if len(recent) < 5 or any(value is None for value in recent):
@@ -198,12 +228,14 @@ def _matching_macd_setups(
             and previous < two_back
             and two_back < three_back
             and three_back < four_back
+            and rsi < 30
         ),
         "macd_bearish": (
             current < previous
             and previous > two_back
             and two_back > three_back
             and three_back > four_back
+            and rsi > 70
         ),
     }
 
@@ -290,6 +322,7 @@ class ProductScan:
     product: Product
     candle_time: int
     histogram: tuple[float, ...]
+    rsi: float
     matches: dict[str, bool]
 
 
@@ -299,6 +332,7 @@ class Signal:
     setup: str
     candle_time: int
     histogram: float
+    rsi: float
     exchange: str
     timeframe: str
 
@@ -962,6 +996,7 @@ def _format_messages(
                 entry = (
                     f"{signal.product.symbol}: MACD histogram {direction}\n"
                     f"Histogram: {signal.histogram:.8g}\n"
+                    f"RSI(14): {signal.rsi:.2f}\n"
                     f"Candle close: {candle_at}"
                 )
                 if len(current) + len(entry) + 2 > 3500 and batch:
@@ -976,7 +1011,10 @@ def _format_messages(
 
 
 def _no_match_reason(scans: list[ProductScan]) -> str:
-    return f"No MACD histogram reversal pattern among {len(scans)} completed symbols."
+    return (
+        f"No MACD histogram reversal with its RSI filter among "
+        f"{len(scans)} completed symbols."
+    )
 
 
 class Scanner:
@@ -1014,7 +1052,9 @@ class Scanner:
             )
             return None
 
-        histogram = _macd_histogram([candle.close for candle in candles])
+        closes = [candle.close for candle in candles]
+        histogram = _macd_histogram(closes)
+        rsi = _rsi(closes)
         latest = histogram[-5:]
         if len(latest) < 5 or any(value is None for value in latest):
             LOGGER.warning(
@@ -1028,7 +1068,8 @@ class Scanner:
             product=product,
             candle_time=candles[-1].timestamp,
             histogram=tuple(float(value) for value in latest),
-            matches=_matching_macd_setups(histogram),
+            rsi=rsi,
+            matches=_matching_macd_setups(histogram, rsi),
         )
 
     def scan(self, defer_notifications: bool = False) -> list[Signal]:
@@ -1110,6 +1151,7 @@ class Scanner:
                             setup=setup,
                             candle_time=result.candle_time,
                             histogram=result.histogram[-1],
+                            rsi=result.rsi,
                             exchange=self.exchange,
                             timeframe=self.timeframe,
                         )
